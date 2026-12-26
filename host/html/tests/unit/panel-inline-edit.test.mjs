@@ -223,6 +223,59 @@ test('运行模式——基础挂载列（前文方案下拉）+ 改动提交 ba
   window.renderModes([MODE_ROW]);
 });
 
+test('配置页新建 / 删除前文方案 → 运行模式表「基础挂载」下拉即时更新（不整页刷新）', async () => {
+  // 方案池（服务端状态的可变副本——POST 新建 / delete 后按新池返回）
+  let items = [{ id: 'mau-default', name: 'Mau默认', builtin: true }];
+  globalThis.fetch = async (url, opt) => {
+    if (url === '/api/v1/inject-profiles' && opt && opt.method === 'POST') {
+      const body = JSON.parse(opt.body);
+      const id = 'p-new';
+      items = items.concat([{ id: id, name: body.name, packs: [], injectList: [], injectDisabled: [] }]);
+      return { json: async () => ({ ok: true, id: id }) };
+    }
+    if (url === '/api/v1/inject-profiles/delete' && opt && opt.method === 'POST') {
+      const body = JSON.parse(opt.body);
+      items = items.filter((p) => p.id !== body.id);
+      return { json: async () => ({ ok: true }) };
+    }
+    if (url === '/api/v1/inject-profiles') {
+      return { json: async () => ({ ok: true, items: items.slice() }) };
+    }
+    return { json: async () => ({ ok: true }) };
+  };
+
+  // 首屏态：运行模式表一行（基础挂载 = mau-default）；方案池只含 Mau默认
+  await window.loadInjectProfiles();
+  window.renderModes([Object.assign({}, MODE_ROW, { baseMountId: 'mau-default' })]);
+  let baseSel = document.querySelector('#modesTable tbody tr').children[4].querySelector('select');
+  expect(Array.from(baseSel.options).map((o) => o.value)).toEqual(['', 'mau-default']);
+
+  // 新建前文方案（prompt 给名 → POST ok → loadTplProfiles 同步方案池 → 下拉即时含新方案）
+  const origPrompt = globalThis.prompt;
+  globalThis.prompt = () => '轻量';
+  document.getElementById('tplProfileNew').onclick();
+  await tick();
+  globalThis.prompt = origPrompt;
+  baseSel = document.querySelector('#modesTable tbody tr').children[4].querySelector('select');
+  expect(Array.from(baseSel.options).map((o) => o.value)).toEqual(['', 'mau-default', 'p-new']);
+  expect(Array.from(baseSel.options).map((o) => o.textContent)).toContain('轻量');
+  // 添加表单的基础挂载下拉同步
+  expect(Array.from(document.getElementById('modeNewBaseMount').options).map((o) => o.value)).toEqual(['', 'mau-default', 'p-new']);
+
+  // 删除前文方案 → 下拉即时消失
+  const origConfirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  document.getElementById('tplProfileDel').onclick();
+  await tick();
+  globalThis.confirm = origConfirm;
+  baseSel = document.querySelector('#modesTable tbody tr').children[4].querySelector('select');
+  expect(Array.from(baseSel.options).map((o) => o.value)).toEqual(['', 'mau-default']);
+
+  // 复原全局态（避免污染后续用例）
+  window.injectProfiles = [];
+  window.renderModes([MODE_ROW]);
+});
+
 test('运行模式——端点有测试绑定模型时模型列是下拉（快速选）；无绑定回落文本输入', () => {
   // API 池带绑定模型 → 模式行模型列 = 下拉（选项 = 绑定模型）
   window.renderApis([Object.assign({}, API_ROW, { models: ['m-a', 'm-b'] })]);

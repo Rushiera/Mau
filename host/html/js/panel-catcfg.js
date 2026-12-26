@@ -696,6 +696,9 @@ function loadTplProfiles() {
             }
             if (!found) { tplProfileId = 'mau-default'; }
             renderTplProfileSel();
+            // 同批同步给运行模式面「基础挂载」下拉（panel-apis 的 injectProfiles）——
+            // 本函数是方案池唯一变更后的刷新入口（新建 / 删除 / 保存 / 刷新），漏了它下拉就停在页面加载时的旧池
+            if (typeof setInjectProfiles === 'function') { setInjectProfiles(tplProfileList); }
         })
         .catch(function () { tplProfileList = []; });
 }

@@ -151,13 +151,19 @@ function buildModeMountField(current) {
 // 前文方案池（基础挂载）——运行模式「基础挂载」下拉数据源（GET /api/v1/inject-profiles）
 var injectProfiles = [];
 
+// 方案池赋值 + 重绘（唯一写入点）——loadInjectProfiles 与 panel-catcfg 新建 / 删除 / 保存方案后的
+// loadTplProfiles 共用：配置页新建前文方案后运行模式表「基础挂载」下拉即时含新方案（不整页刷新）
+function setInjectProfiles(items) {
+    injectProfiles = Array.isArray(items) ? items : [];
+    syncModeBaseMountOptions();
+    if (lastModesItems.length > 0) { renderModes(lastModesItems); }
+}
+
 function loadInjectProfiles() {
     return fetch('/api/v1/inject-profiles')
         .then(function (r) { return r.json(); })
         .then(function (d) {
-            injectProfiles = (d && Array.isArray(d.items)) ? d.items : [];
-            syncModeBaseMountOptions();
-            if (lastModesItems.length > 0) { renderModes(lastModesItems); }
+            setInjectProfiles((d && Array.isArray(d.items)) ? d.items : []);
         })
         .catch(function () { injectProfiles = []; });
 }
