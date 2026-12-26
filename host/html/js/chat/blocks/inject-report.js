@@ -299,7 +299,7 @@ function irAutoToggle() {
 // 「已启用 N 个工具」右侧：默认「mau 模式」；点击下拉选择（mau 模式 + 八家 tools schema 包）。
 // 数据源：toolpack.js 的 toolPackState.packs（页载已拉）/ 兜底静态名表；写面 POST /api/v1/toolpack（新会话生效）。
 var IR_PACK_NAMES = {
-    'mau': 'mau 模式',
+    'mau': 'Mau CLI',
     'claude-code': 'Claude Code CLI',
     'codex-cli': 'Codex CLI',
     'dsh': 'deepseek-harness',
@@ -323,7 +323,7 @@ function irPackName(id) {
 
 function irPackPickerHtml(packId) {
     var id = packId || 'mau';
-    return '<select class="ir-pack-sel" data-ir-pack="1" title="工具包——点击下拉选择（mau 模式 / 各家 tools schema 包）；切换后新会话生效">'
+    return '<select class="ir-pack-sel" data-ir-pack="1" title="工具包——点击下拉选择（Mau CLI / 各家 tools schema 包）；切换后新会话生效">'
         + '<option value="' + mdEscapeHtml(id) + '" selected>' + mdEscapeHtml(irPackName(id)) + '</option></select>'
         + '<span class="ir-pack-hint" data-ir-pack-hint="1"></span>';
 }
@@ -335,7 +335,7 @@ function irRenderPackOptions(sel, packs) {
     for (var i = 0; i < packs.length; i++) {
         var opt = document.createElement('option');
         opt.value = packs[i].id;
-        opt.textContent = (packs[i].id === 'mau') ? 'mau 模式' : (packs[i].name || packs[i].id);
+        opt.textContent = packs[i].name || packs[i].id;
         opt.title = (packs[i].toolCount != null ? packs[i].toolCount + ' 件' : '')
             + (packs[i].note ? ' · ' + packs[i].note : '');
         if (packs[i].id === cur) { opt.selected = true; }
@@ -365,15 +365,23 @@ function irFillPackSelect(sel) {
         .catch(function () { /* 兜底：保持单项 select（当前值可读） */ });
 }
 
-/// 绑定工具包下拉——change → POST /api/v1/toolpack（新会话生效）+ 提示行 + 同步左侧按钮态
+/// 绑定工具包下拉（可多处：只看回复一行 / 已启用工具头）——change → POST /api/v1/toolpack（新会话生效）
 function irBindPack(bubble) {
-    var sel = bubble.querySelector('[data-ir-pack]');
+    var sels = bubble.querySelectorAll('[data-ir-pack]');
+    for (var i = 0; i < sels.length; i++) {
+        irBindPackSelect(bubble, sels[i]);
+    }
+}
+
+/// 单个工具包下拉——填充选项 + change 提交 + 同块各下拉同步取值
+function irBindPackSelect(bubble, sel) {
     if (!sel) { return; }
     irFillPackSelect(sel);
     sel.addEventListener('change', function () {
         var id = sel.value;
         var cat = (typeof appState !== 'undefined' && appState && appState.meta && appState.meta.catId) ? appState.meta.catId : '';
-        var hint = bubble.querySelector('[data-ir-pack-hint]');
+        var hint = (sel.parentNode && sel.parentNode.querySelector)
+            ? sel.parentNode.querySelector('[data-ir-pack-hint]') : null;
         fetch('/api/v1/toolpack', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -391,6 +399,11 @@ function irBindPack(bubble) {
             if (hint) {
                 hint.textContent = '已切换为 ' + irPackName(d.toolPack || id)
                     + ' —— 新会话生效（点顶栏「新会话」后本段工具列表随之对应）';
+            }
+            // 同一注入报告块里的其它工具包下拉同步取值（只看回复一行 / 已启用工具头并存）
+            if (bubble) {
+                var all = bubble.querySelectorAll('[data-ir-pack]');
+                for (var j = 0; j < all.length; j++) { all[j].value = d.toolPack || id; }
             }
         }).catch(function (e) {
             if (hint) { hint.textContent = '切换失败：' + e; }
@@ -422,8 +435,9 @@ function injectReportHtml(p) {
         + (missing > 0 ? ' · 缺失 ' + missing : '')
         + (failed > 0 ? ' · 失败 ' + failed : '')
         + ' · ≈' + tokK + 'k token</div>';
-    // 只看回复（core）视图专显一行工具包——只显示加载包名，不显示工具明细（该视图 .ir-tools 整块隐藏）
-    html += '<div class="ir-toolpack-line">工具包 ' + mdEscapeHtml(irPackName(d.toolPack || 'mau')) + '</div>';
+    // 只看回复（core）视图专显一行工具包下拉——只显示加载包（可选切换），不显示工具明细（该视图 .ir-tools 整块隐藏）
+    html += '<div class="ir-toolpack-line"><span class="ir-toolpack-label">工具包</span>'
+        + irPackPickerHtml(d.toolPack || 'mau') + '</div>';
     if (rows.length > 0) { html += irColsHtml(rows); }
     html += '<div class="ir-actions">'
         + '<button class="ir-btn' + (mount ? ' on' : '') + '" data-ir-mount="1">'

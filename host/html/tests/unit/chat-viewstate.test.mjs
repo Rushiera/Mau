@@ -276,7 +276,12 @@ describe('视图模式——替代视图渲染（2026-11-15）', () => {
         expect(altBox().querySelector('[data-type="reason"]')).toBeNull();
     });
 
-    it('只看回复：注入报告额外显示一行工具包（只显示加载包名，不显示工具明细）', () => {
+    it('只看回复：注入报告额外显示一行工具包下拉（可选加载包 · Mau CLI，不显示工具明细）', () => {
+        window.toolPackState.packs = [
+            { id: 'mau', name: 'Mau CLI', toolCount: 84 },
+            { id: 'dsh', name: 'deepseek-harness', toolCount: 24 }
+        ];
+        window.toolPackState.loaded = true;
         appendItem({
             type: 'inject_report', msgIndex: 1,
             payload: {
@@ -289,7 +294,12 @@ describe('视图模式——替代视图渲染（2026-11-15）', () => {
         window.viewModeSwap('core');
         const line = altBox().querySelector('.ir-toolpack-line');
         expect(line).not.toBeNull();
-        expect(line.textContent).toBe('工具包 mau 模式');
+        const sel = line.querySelector('select[data-ir-pack]');
+        expect(sel).not.toBeNull();
+        expect(sel.value).toBe('mau');
+        expect(sel.options.length).toBe(2);
+        expect(sel.options[0].textContent).toBe('Mau CLI');
+        expect(sel.options[1].textContent).toBe('deepseek-harness');
         expect(line.textContent).not.toContain('text-read');
     });
 

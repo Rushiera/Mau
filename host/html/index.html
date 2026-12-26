@@ -293,9 +293,9 @@
                                     <span class="cfg-sec-title">默认工具</span>
                                     <span class="cfg-sec-desc">新猫创建时继承的工具包 / 工具清单（点击包名下拉切换）</span>
                                 </div>
-                                <label style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);display:block">默认工具包（defaultToolPack——mau 模式 = 当前默认工具面；选厂商包 = 只发该家 tools 声明，不含 system / 计费头 / 身份头）</label>
+                                <label style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);display:block">默认工具包（defaultToolPack——Mau CLI = 当前默认工具面；选厂商包 = 只发该家 tools 声明，不含 system / 计费头 / 身份头）</label>
                                 <select id="tplToolPack" style="width:100%;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:6px 8px;font-family:inherit;font-size:var(--ch-fs-tag);margin-top:3px"></select>
-                                <label id="tplToolNamesLabel" style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:10px;display:block">默认工具（defaultToolNames——空=全量保底；mau 模式下生效）</label>
+                                <label id="tplToolNamesLabel" style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:10px;display:block">默认工具（defaultToolNames——空=全量保底；Mau CLI 下生效）</label>
                                 <div id="tplTools" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:5px"></div>
                                 <div id="tplToolsNote" style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:4px"></div>
                             </div>
@@ -433,7 +433,7 @@
             <select id="catCfgEffort" style="width:100%;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:6px 8px;font-family:inherit;font-size:var(--ch-fs-tag);margin-top:3px"></select>
             <label style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:10px;display:block">Type 标签（type——猫卡按标签分区排布；空=默认组；同文本自动同组）</label>
             <input id="catCfgType" placeholder="如 开发 / 助手 / 实验（留空归默认组）" style="width:100%;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:6px 8px;font-family:inherit;font-size:var(--ch-fs-tag);margin-top:3px">
-            <label style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:10px;display:block">工具包（toolPack——mau 模式 = 当前默认工具；选厂商包 = 只发该家 tools 声明，不含 system / 计费头 / 身份头；新会话生效）</label>
+            <label style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:10px;display:block">工具包（toolPack——Mau CLI = 当前默认工具；选厂商包 = 只发该家 tools 声明，不含 system / 计费头 / 身份头；新会话生效）</label>
             <select id="catCfgToolPack" style="width:100%;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:6px 8px;font-family:inherit;font-size:var(--ch-fs-tag);margin-top:3px"></select>
             <label style="font-size:var(--ch-fs-tag);color:var(--ch-fg-weak);margin-top:10px;display:block">工具清单（toolNames——全勾=全量；空=全量保底；非法名自动过滤）</label>
             <div id="catCfgTools" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:5px"></div>

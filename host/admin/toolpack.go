@@ -50,7 +50,7 @@ func (d *Deps) toolPackOptions(catKey string, cfg *config.CatCfg) []ToolPackOpti
 	out := make([]ToolPackOption, 0, 1+len(toolpack.Packs()))
 	out = append(out, ToolPackOption{
 		ID:        toolpack.MauID,
-		Name:      "mau 模式",
+		Name:      "Mau CLI",
 		Short:     "mau",
 		ToolCount: d.mauToolCount(catKey, cfg),
 		Note:      "当前默认工具面（本猫 toolNames 授权 → 池声明；空 = 全量保底）；切到厂商包 = 只发该家 tools 声明（不含 system）",

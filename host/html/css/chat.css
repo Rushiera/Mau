@@ -1052,10 +1052,12 @@ body.chat-imgbox-open { overflow: hidden; }
    项目选择器（.ir-picker）不在此列——显隐归 JS（点击展开 / 选中收起） */
 #chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-cols,
 #chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-tools { display: none; }
-/* 只看回复（core）视图——注入报告额外显示一行工具包：只显示加载包名，不显示工具明细 */
+/* 只看回复（core）视图——注入报告额外显示一行工具包下拉：只显示加载包（可选切换），不显示工具明细 */
 .inject-report .ir-toolpack-line { display: none; }
 #chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-toolpack-line {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 6px;
     padding: 3px 0;
     color: var(--ch-fg-muted);
     font-size: var(--ch-fs-tag);

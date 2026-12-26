@@ -849,13 +849,13 @@ function renderTplToolPack() {
     var sel = document.getElementById('tplToolPack');
     if (!sel) { return; }
     sel.textContent = '';
-    var list = tplToolPacks.length > 0 ? tplToolPacks : [{ id: 'mau', name: 'mau 模式', toolCount: 0, note: '' }];
+    var list = tplToolPacks.length > 0 ? tplToolPacks : [{ id: 'mau', name: 'Mau CLI', toolCount: 0, note: '' }];
     var matched = false;
     for (var i = 0; i < list.length; i++) {
         var item = list[i];
         var opt = document.createElement('option');
         opt.value = item.id;
-        opt.textContent = (item.id === 'mau') ? 'mau 模式' : (item.name || item.id);
+        opt.textContent = item.name || item.id;
         opt.title = item.note || '';
         if (item.id === tplToolPack) { opt.selected = true; matched = true; }
         sel.appendChild(opt);
@@ -911,7 +911,7 @@ function renderTplToolsArea() {
     }
     renderGroupedChecks('tplTools', tplAllTools, parseToolChecked(tplDefaultToolNames), 'hide');
     if (note) {
-        note.textContent = 'mau 模式 = 当前默认工具面（按上方勾选的 defaultToolNames 清单；空 = 全量保底）';
+        note.textContent = 'Mau CLI = 当前默认工具面（按上方勾选的 defaultToolNames 清单；空 = 全量保底）';
     }
 }
 
