@@ -276,6 +276,23 @@ describe('视图模式——替代视图渲染（2026-11-15）', () => {
         expect(altBox().querySelector('[data-type="reason"]')).toBeNull();
     });
 
+    it('只看回复：注入报告额外显示一行工具包（只显示加载包名，不显示工具明细）', () => {
+        appendItem({
+            type: 'inject_report', msgIndex: 1,
+            payload: {
+                files: [{ file: 'ccbp:Project/Mau/project.md', status: 'ok', bytes: 1200, chars: 1200 }],
+                total: 1, ok: 1, missing: 0, failed: 0,
+                toolGroups: [{ group: 'TextCat', tools: [{ name: 'text-read', desc: '' }] }],
+                toolPack: 'mau'
+            }
+        });
+        window.viewModeSwap('core');
+        const line = altBox().querySelector('.ir-toolpack-line');
+        expect(line).not.toBeNull();
+        expect(line.textContent).toBe('工具包 mau 模式');
+        expect(line.textContent).not.toContain('text-read');
+    });
+
     it('代码：终端风格——代码段直接拼接、无气泡无头行（v10：三项全关 = 纯代码）', () => {
         seedMixed();
         appendItem({ type: 'text', msgIndex: 6, payload: { text: '这一段没有代码' } });

@@ -1237,17 +1237,11 @@ function coreToggleLayout() {
     if (fpSw) {
         fpSw.style.top = fpTop + 'px';
     }
-    // 工具包按钮（2026-12-19）——串在模型指纹下方
-    var packSw = document.getElementById('chatToolPack');
-    var packTop = Math.round(fpTop + (fpSw ? (fpSw.offsetHeight || 22) : 0) + 6);
-    if (packSw) {
-        packSw.style.top = packTop + 'px';
-    }
-    // 左预留带竖排（2026-11-15 v2）：视图模式 → 展开思考 → 模型指纹 → 工具包 → Note 气泡 → 定时 → 跳底
+    // 左预留带竖排（2026-11-15 v2 · 2026-12-26 删工具包按钮）：视图模式 → 展开思考 → 模型指纹 → Note 气泡 → 定时 → 跳底
     // 逐件串联（高度实测）——字号缩放 / 顶栏变高 / 弹层显隐都不叠压
     var noteWrap = document.getElementById('noteWrap');
     if (noteWrap && thinkSw) {
-        var noteTop = Math.round(packTop + (packSw ? (packSw.offsetHeight || 22) : 0) + 6);
+        var noteTop = Math.round(fpTop + (fpSw ? (fpSw.offsetHeight || 22) : 0) + 6);
         noteWrap.style.top = noteTop + 'px';
         var jump = document.getElementById('chatJumpBottom');
         if (jump) {
@@ -1257,10 +1251,6 @@ function coreToggleLayout() {
     var panel = document.getElementById('chatViewPanel');
     if (panel && panel.style.display !== 'none') {
         viewPanelShow();
-    }
-    var packPanel = document.getElementById('chatToolPackPanel');
-    if (packPanel && packPanel.style.display !== 'none' && typeof toolPackPanelShow === 'function') {
-        toolPackPanelShow();
     }
     var fpPanel = document.getElementById('chatFpPanel');
     if (fpPanel && fpPanel.style.display !== 'none' && typeof fingerprintPanelPlace === 'function') {

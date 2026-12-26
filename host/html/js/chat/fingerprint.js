@@ -501,11 +501,9 @@ function fingerprintBind() {
             if (panel && panel.style.display !== 'none') { fingerprintPanelHide(); }
         }
     });
-    // 与视图模式 / 工具包面板互斥（两枚浮层不叠）
+    // 与视图模式面板互斥（两枚浮层不叠）
     var viewHead = document.getElementById('chatViewModes');
     if (viewHead) { viewHead.addEventListener('click', fingerprintPanelHide); }
-    var packHead = document.getElementById('chatToolPack');
-    if (packHead) { packHead.addEventListener('click', fingerprintPanelHide); }
 
     var cancelBtn = document.getElementById('fpCancel');
     if (cancelBtn) { cancelBtn.addEventListener('click', fingerprintCancel); }

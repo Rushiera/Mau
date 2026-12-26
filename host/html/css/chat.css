@@ -967,39 +967,8 @@ body.chat-imgbox-open { overflow: hidden; }
 }
 .ch-thinkfold:hover { filter: brightness(1.1); }
 .ch-thinkfold.on { color: var(--ch-bg-accent); border-color: color-mix(in srgb, var(--ch-bg-accent) 45%, transparent); }
-/* 工具包按钮（2026-12-19）——左预留带第三枚（展开思考正下方；top 由 input.js coreToggleLayout 统一排版）：
-   点击弹出工具包面板（#chatToolPackPanel 复用 .ch-viewpanel 形态；条目由 js/chat/toolpack.js 渲染） */
-.ch-toolpack {
-    position: fixed;
-    left: calc(var(--ch-col-left) - var(--ch-send-w) - 6px);
-    top: 0;
-    bottom: auto;
-    z-index: 30;
-    width: auto;
-    min-width: var(--ch-send-w);
-    max-width: 160px;
-    height: 22px;
-    box-sizing: border-box;
-    padding: 0 6px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid var(--ch-line);
-    border-radius: var(--ch-radius-bubble);
-    background: var(--ch-bg-panel);
-    cursor: pointer;
-    user-select: none;
-    font-size: var(--ch-fs-tag);
-    line-height: 1;
-    color: var(--ch-fg-weak);
-}
-.ch-toolpack:hover { filter: brightness(1.1); }
-.ch-toolpack.on { color: var(--ch-bg-accent); border-color: color-mix(in srgb, var(--ch-bg-accent) 45%, transparent); }
-.ch-toolpack #chatToolPackLabel { padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ch-toolpack-panel { width: 340px; }
-.ch-tp-count { flex: none; color: var(--ch-fg-faint); font-variant-numeric: tabular-nums; }
 .ch-tp-hint { padding: 5px 10px 7px; color: var(--ch-fg-faint); border-top: 1px solid var(--ch-line); }
-/* 模型指纹按钮（2026-12-26）——左预留带第三枚（展开思考下、工具包上；top 由 input.js coreToggleLayout 串联写入）：
+/* 模型指纹按钮（2026-12-26）——左预留带第三枚（展开思考下；top 由 input.js coreToggleLayout 串联写入）：
    点击弹出 #chatFpPanel（单 token 输出分布指纹 · arXiv:2607.10252） */
 .ch-fingerprint {
     position: fixed;
@@ -1083,6 +1052,14 @@ body.chat-imgbox-open { overflow: hidden; }
    项目选择器（.ir-picker）不在此列——显隐归 JS（点击展开 / 选中收起） */
 #chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-cols,
 #chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-tools { display: none; }
+/* 只看回复（core）视图——注入报告额外显示一行工具包：只显示加载包名，不显示工具明细 */
+.inject-report .ir-toolpack-line { display: none; }
+#chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-toolpack-line {
+    display: block;
+    padding: 3px 0;
+    color: var(--ch-fg-muted);
+    font-size: var(--ch-fs-tag);
+}
 #chatViewAlt[data-view="core"] .chat-row[data-type="inject_report"] .ir-actions { margin-top: 2px; padding-top: 0; border-top: 0; }
 
 /* ── 重组型视图（rebuild）——隐藏消息流与滚动带，专用容器 #chatViewAlt 换视觉语言（表格 / 时间线 / 文档流）── */

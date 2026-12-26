@@ -387,7 +387,6 @@ function irBindPack(bubble) {
                 toolPackState.current = d.toolPack || id;
                 if (d.packs && d.packs.length) { toolPackState.packs = d.packs; }
                 toolPackState.loaded = true;
-                if (typeof toolPackPaint === 'function') { toolPackPaint(); }
             }
             if (hint) {
                 hint.textContent = '已切换为 ' + irPackName(d.toolPack || id)
@@ -423,6 +422,8 @@ function injectReportHtml(p) {
         + (missing > 0 ? ' · 缺失 ' + missing : '')
         + (failed > 0 ? ' · 失败 ' + failed : '')
         + ' · ≈' + tokK + 'k token</div>';
+    // 只看回复（core）视图专显一行工具包——只显示加载包名，不显示工具明细（该视图 .ir-tools 整块隐藏）
+    html += '<div class="ir-toolpack-line">工具包 ' + mdEscapeHtml(irPackName(d.toolPack || 'mau')) + '</div>';
     if (rows.length > 0) { html += irColsHtml(rows); }
     html += '<div class="ir-actions">'
         + '<button class="ir-btn' + (mount ? ' on' : '') + '" data-ir-mount="1">'

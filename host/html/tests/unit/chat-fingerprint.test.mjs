@@ -82,14 +82,14 @@ describe('模型指纹按钮与面板（Dubias）', () => {
         expect(fpPanel().style.display).toBe('none');
     });
 
-    it('左预留带竖排：展开思考 < 模型指纹 < 工具包', () => {
+    it('左预留带竖排：展开思考 < 模型指纹；工具包按钮已删', () => {
         window.coreToggleLayout();
         var thinkTop = topOf('chatThinkToggle');
         var fpTop = topOf('chatFingerprint');
-        var packTop = topOf('chatToolPack');
         expect(Number.isFinite(thinkTop)).toBe(true);
         expect(fpTop).toBeGreaterThan(thinkTop);
-        expect(packTop).toBeGreaterThan(fpTop);
+        expect(document.getElementById('chatToolPack')).toBeNull();
+        expect(document.getElementById('chatToolPackPanel')).toBeNull();
     });
 
     it('点按钮 → 面板显示 + 选项读取 + 运行模式列表（每模式一个运行按钮）', async () => {
