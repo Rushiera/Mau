@@ -247,14 +247,22 @@ func (d *Deps) handleInjectPreviewGet(w http.ResponseWriter, r *http.Request) {
 	level, levelSet := parseMountLevel(query.Get("level"), query.Get("expert"))
 
 	var current []string
+	var cfg *config.CatCfg
 	oldMount := ""
 	// 无 cat（或该猫无 cat.cfg）→ 全局回落档位优先，否则硬默认专家（读面单点，禁第二份推导）
 	curLevel := config.ResolveMountLevel(nil)
 	if catKey != "" {
-		if cfg, err := config.LoadCatCfg(d.catCfgPath(catKey)); err == nil && cfg != nil {
+		if loaded, err := config.LoadCatCfg(d.catCfgPath(catKey)); err == nil && loaded != nil {
+			cfg = loaded
 			current = cfg.InjectList
 			oldMount = cfg.ProjectMount
 			curLevel = config.ResolveMountLevel(cfg)
+		}
+	}
+	// 基础挂载（前文方案）——生效模式指定了方案时，基础段 = 该方案启用集（替换猫自身前文基础段）
+	if baseMountId := config.ResolveBaseMountId(cfg); baseMountId != "" {
+		if p, ok := config.FindInjectProfile(d.DataRoot, baseMountId); ok {
+			current = config.EnabledProfileInject(p)
 		}
 	}
 	if current == nil {
@@ -267,7 +275,8 @@ func (d *Deps) handleInjectPreviewGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	useLevel := curLevel
-	if levelSet && level != 0 {
+	if levelSet {
+		// 0 = 无：不携带（L3挂载四档之一——预览按给定档位，不再把 0 当「清除显式」）
 		useLevel = level
 	}
 	next := d.buildInjectListWithMount(current, project, oldMount, useLevel, d.mountOffFor(project))
@@ -378,7 +387,7 @@ func applyMountLevel(cfg *config.CatCfg, level int, levelSet bool, project strin
 // measureMountExtraBytes 三档额外语料字节——与前端 irExtraK 同口径（3.07 KB/k）：
 // 普通=0；专家=L3 一级 *.md 除 readme；精通=L3 递归全部文件除 readme + skill package 本目录除 _index.md。
 func (d *Deps) measureMountExtraBytes(project string, level int) int64 {
-	if project == "" || level == config.MountLevelNormal {
+	if project == "" || level == config.MountLevelNormal || level <= 0 {
 		return 0
 	}
 	total := d.measureL3ExtraBytes(project) // 专家：一级 *.md 除 readme
@@ -419,6 +428,8 @@ func (d *Deps) measureMountExtraBytes(project string, level int) int64 {
 func (d *Deps) mountLevelText(project string, level int) string {
 	extraBytes := d.measureMountExtraBytes(project, level)
 	switch level {
+	case 0:
+		return " · 无（不携带 L3）"
 	case config.MountLevelNormal:
 		return " · 普通（L3 仅 readme）"
 	case config.MountLevelMaster:
@@ -752,6 +763,8 @@ func (d *Deps) buildInjectListWithMount(current []string, project, mountedProjec
 	// ② L3 段——Job 段之下、项目档案之上
 	if !off["l3"] {
 		switch level {
+		case 0:
+			// 无：不携带 L3（L3挂载四档之一——不追加 L3 段；Job 三件与档案四件照旧）
 		case config.MountLevelNormal:
 			spec := l3SpecPrefix + project + "/readme.md"
 			if path := d.resolveSpec(spec); path != "" && fileExists(path) {
@@ -795,6 +808,12 @@ func (d *Deps) buildInjectListWithMount(current []string, project, mountedProjec
 		}
 	}
 	return list
+}
+
+// BuildInjectListWithMount 导出包装——cmd 注入面按生效档位 / 基础挂载重算注入清单
+// （与挂载动作内的重算同源：off 用当前模板勾选开关）。
+func (d *Deps) BuildInjectListWithMount(current []string, project, mountedProject string, level int) []string {
+	return d.buildInjectListWithMount(current, project, mountedProject, level, d.mountOffFor(project))
 }
 
 // mountOffFor 模板勾选关掉的挂载段——`@mount:<段>[@<项目名>]` 落在 defaultInjectDisabled 里即关闭该段：

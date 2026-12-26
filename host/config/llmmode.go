@@ -23,9 +23,12 @@ type LlmModeConfig struct {
 	Model string `json:"model"`
 	// Thinking 思考强度（low / high / max）
 	Thinking string `json:"thinking"`
-	// MountLevel 挂载档位（0=跟随每猫兼容位 / 1=普通 / 2=专家 / 3=精通）——
-	// mount.level 打包进运行模式：本猫无显式 projectMountLevel 时按生效模式档位挂载。
+	// MountLevel L3挂载档位（0=无：不携带 / 1=普通：仅readme / 2=专家：L3主目录 / 3=精通：L3全目录+skill）——
+	// L3挂载打包进运行模式：本猫无显式 projectMountLevel 时按生效模式档位挂载（0 = 无，不回落）。
 	MountLevel int `json:"mountLevel"`
+	// BaseMountId 基础挂载（前文方案身份）——"" = 未设（沿用猫自身前文清单）；"mau-default" = 内置 Mau默认；
+	// 其余 = 自建前文方案 id（data:config/inject-profiles.json）。生效 = 按方案启用集替换猫的基础前文段。
+	BaseMountId string `json:"baseMountId,omitempty"`
 	// IsDefault 默认模式标记（唯一）
 	IsDefault bool `json:"isDefault"`
 	// IsBackup 备用模式标记（唯一；与默认互斥）
@@ -112,8 +115,9 @@ func normalizeLlmModeConfig(cfg *LlmModeConfig) error {
 		return errors.New("thinking 非法（low / high / max）")
 	}
 	if cfg.MountLevel < 0 || cfg.MountLevel > MountLevelMaster {
-		return errors.New("mountLevel 非法（0 跟随 / 1 普通 / 2 专家 / 3 精通）")
+		return errors.New("mountLevel 非法（0 无 / 1 普通 / 2 专家 / 3 精通）")
 	}
+	cfg.BaseMountId = strings.TrimSpace(cfg.BaseMountId)
 	return nil
 }
 

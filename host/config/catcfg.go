@@ -140,42 +140,37 @@ var activeModeStore atomic.Pointer[LlmModeStore]
 // SetActiveModeStore 注入生效运行模式池（main 装配期一次；nil = 清除）。
 func SetActiveModeStore(s *LlmModeStore) { activeModeStore.Store(s) }
 
-// modeMountLevelFor 解析某猫生效运行模式的挂载档位——本猫独立选定（cat.cfg runModeAdjust.modeId）
-// 的模式优先，否则默认模式；0 = 模式未指定档位（回落旧链路）。
-func modeMountLevelFor(cfg *CatCfg) int {
+// modeMountLevelFor 解析某猫生效运行模式的 L3挂载档位（0=无：不携带 / 1..3）——
+// 本猫独立选定（cat.cfg runModeAdjust.modeId）的模式优先，否则默认模式；ok=false = 无模式池。
+func modeMountLevelFor(cfg *CatCfg) (int, bool) {
 	s := activeModeStore.Load()
 	if s == nil {
-		return 0
+		return 0, false
 	}
 	if cfg != nil && cfg.RunModeAdjust != nil && cfg.RunModeAdjust.ModeID != "" {
-		if picked, ok := s.TryGet(cfg.RunModeAdjust.ModeID); ok &&
-			picked.MountLevel >= MountLevelNormal && picked.MountLevel <= MountLevelMaster {
-			return picked.MountLevel
+		if picked, ok := s.TryGet(cfg.RunModeAdjust.ModeID); ok {
+			return picked.MountLevel, true
 		}
 	}
-	if def, ok := s.ResolveDefault(); ok &&
-		def.MountLevel >= MountLevelNormal && def.MountLevel <= MountLevelMaster {
-		return def.MountLevel
+	if def, ok := s.ResolveDefault(); ok {
+		return def.MountLevel, true
 	}
-	return 0
+	return 0, false
 }
 
-// ResolveMountLevel 解析猫的生效档位——projectMountLevel 非 0 优先，否则生效运行模式的挂载档位
-// （mount.level 已打包进运行模式：本猫独立选定模式 → 默认模式），再否则旧全局 mount.level，
-// 再否则从兼容位 projectMountExpert 推导。
+// ResolveMountLevel 解析猫的 L3 挂载档位（0 无：不携带 / 1 普通：仅readme / 2 专家：L3主目录 /
+// 3 精通：L3全目录+skill）。
 // 读面单点：挂载清单、注入报告、自报头、前端按钮态全部经本函数，禁第二份推导。
 //
-// 优先级：① 每猫显式档位（用户在猫配置弹层手动选）→ ② 生效运行模式的 mountLevel
-// （本猫独立选定模式 → 默认模式；0 未指定则跳过）→ ③ 旧全局 mount.level（配置页已隐藏，兼容留）
-// → ④ 每猫 projectMountExpert 兼容位（旧 cat.cfg）→ ⑤ 硬默认专家。
-// 全局档位排在兼容位之前：这样「设置全局普通」能覆盖存量猫的 expert=true 缺省位；
-// 而手动选过档位的猫（projectMountLevel 非 0）不受全局设置影响。
+// 优先级：① 每猫显式档位（projectMountLevel 非 0）→ ② 生效运行模式的 L3挂载
+// （本猫独立选定模式 → 默认模式；**0 = 无：不携带直接生效——不设「跟随」档**）
+// → ③ 无模式池时兜底：旧全局 mount.level → ④ 每猫 projectMountExpert 兼容位 → ⑤ 硬默认专家。
 func ResolveMountLevel(cfg *CatCfg) int {
 	if cfg != nil && cfg.ProjectMountLevel != 0 {
 		return NormalizeMountLevel(cfg.ProjectMountLevel)
 	}
-	if modeLevel := modeMountLevelFor(cfg); modeLevel != 0 {
-		return modeLevel
+	if level, ok := modeMountLevelFor(cfg); ok {
+		return level
 	}
 	if global := DefaultMountLevel(); global != 0 {
 		return NormalizeMountLevel(global)
@@ -185,6 +180,27 @@ func ResolveMountLevel(cfg *CatCfg) int {
 	}
 	return MountLevelFromExpert(cfg.ProjectMountExpert)
 }
+
+// modeBaseMountIdFor 生效运行模式的基础挂载方案 id（"" = 未设）——本猫独立选定模式优先，否则默认模式。
+func modeBaseMountIdFor(cfg *CatCfg) string {
+	s := activeModeStore.Load()
+	if s == nil {
+		return ""
+	}
+	if cfg != nil && cfg.RunModeAdjust != nil && cfg.RunModeAdjust.ModeID != "" {
+		if picked, ok := s.TryGet(cfg.RunModeAdjust.ModeID); ok {
+			return strings.TrimSpace(picked.BaseMountId)
+		}
+	}
+	if def, ok := s.ResolveDefault(); ok {
+		return strings.TrimSpace(def.BaseMountId)
+	}
+	return ""
+}
+
+// ResolveBaseMountId 猫的生效基础挂载方案 id（前文方案）——"" = 未设（沿用猫自身前文清单）；
+// 非空 = 方案池身份（"mau-default" = 内置 Mau默认 / 自建方案 id）——注入面按该方案启用集替换基础前文。
+func ResolveBaseMountId(cfg *CatCfg) string { return modeBaseMountIdFor(cfg) }
 
 // SaveCatCfg 原子写每猫配置——紧凑单行 JSON（中文直出，与 C# JsonUtil.Serialize 同字节形态）。
 func SaveCatCfg(path string, cfg *CatCfg) error {
@@ -233,27 +249,10 @@ const MountSwitchPrefix = "@mount:"
 //
 // 新猫继承、跟随广播、点亮即同步三处共用本出口（单点真相源，对齐 C# ResolveTplEnabledInject）。
 func ResolveTplEnabledInject(tpl *CatDefault) []string {
-	if tpl == nil || len(tpl.DefaultInjectList) == 0 {
+	if tpl == nil {
 		return []string{}
 	}
-	disabled := make(map[string]bool, len(tpl.DefaultInjectDisabled))
-	for _, path := range tpl.DefaultInjectDisabled {
-		if path != "" {
-			disabled[path] = true
-		}
-	}
-	enabled := make([]string, 0, len(tpl.DefaultInjectList))
-	for _, path := range tpl.DefaultInjectList {
-		if path == "" || disabled[path] {
-			continue
-		}
-		// 挂载段开关位只服务项目挂载过滤，不是基线前文——继承时剔除
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(path)), MountSwitchPrefix) {
-			continue
-		}
-		enabled = append(enabled, path)
-	}
-	return enabled
+	return enabledInjectList(tpl.DefaultInjectList, tpl.DefaultInjectDisabled)
 }
 
 // LoadCatDefault 读取新猫默认模板；文件缺失或 JSON 损坏返回错误。

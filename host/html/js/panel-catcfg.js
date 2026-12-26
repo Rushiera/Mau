@@ -641,6 +641,99 @@ var tplInjectList = [];
 // 默认前文「停用清单」——路径留在 List 里可再勾回，但不参与注入 / 新猫继承 / 跟随广播
 var tplInjectDisabled = [];
 
+// 前文方案池（基础挂载）——新猫默认模板区：Mau默认 = cat-default 的默认加载包 + 默认前文 List；
+// 自建方案落 data:config/inject-profiles.json（新建按钮 → 自填加载包与前文 List）；
+// 运行模式「基础挂载」下拉从本池选方案。
+var tplProfileList = [];
+var tplProfileId = 'mau-default';
+var tplAllPacks = [];
+
+function tplCurrentProfile() {
+    for (var i = 0; i < tplProfileList.length; i++) {
+        if (tplProfileList[i].id === tplProfileId) { return tplProfileList[i]; }
+    }
+    return null;
+}
+
+function renderTplProfileSel() {
+    var sel = document.getElementById('tplProfileSel');
+    if (!sel) { return; }
+    sel.textContent = '';
+    for (var i = 0; i < tplProfileList.length; i++) {
+        var p = tplProfileList[i];
+        var opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name || p.id;
+        if (p.id === tplProfileId) { opt.selected = true; }
+        sel.appendChild(opt);
+    }
+    var delBtn = document.getElementById('tplProfileDel');
+    if (delBtn) {
+        var builtin = (tplProfileId === 'mau-default');
+        delBtn.disabled = builtin;
+        delBtn.title = builtin ? '内置方案 Mau默认 不可删除（其内容 = 新猫默认模板）' : '删除当前前文方案';
+    }
+}
+
+// 把当前方案内容装入编辑面（加载包勾选 + 前文 List / 停用清单）
+function applyTplProfileToEditors() {
+    var p = tplCurrentProfile();
+    if (!p) { return; }
+    tplInjectList = (p.injectList || []).slice();
+    tplInjectDisabled = (p.injectDisabled || []).slice();
+    renderTplInject();
+    renderTplPacks(tplAllPacks, p.packs || []);
+}
+
+function loadTplProfiles() {
+    return fetch('/api/v1/inject-profiles')
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            tplProfileList = (d && Array.isArray(d.items)) ? d.items : [];
+            var found = false;
+            for (var i = 0; i < tplProfileList.length; i++) {
+                if (tplProfileList[i].id === tplProfileId) { found = true; }
+            }
+            if (!found) { tplProfileId = 'mau-default'; }
+            renderTplProfileSel();
+        })
+        .catch(function () { tplProfileList = []; });
+}
+
+// 自建前文方案保存——POST /api/v1/inject-profiles（只写方案池，不动 cat-default）
+function saveTplProfile() {
+    var p = tplCurrentProfile();
+    var msg = document.getElementById('tplMsg');
+    if (!p) { tplAutoBusy = false; msg.textContent = '前文方案不存在：' + tplProfileId; return; }
+    fetch('/api/v1/inject-profiles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            id: p.id,
+            name: p.name,
+            packs: collectTplPacks(),
+            injectList: tplInjectList.slice(),
+            injectDisabled: tplInjectDisabled.slice()
+        })
+    })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            tplAutoBusy = false;
+            if (d.ok) {
+                msg.textContent = '已保存 ' + tplStamp() + '（前文方案 ' + p.name + '）';
+                loadTplProfiles();
+            } else {
+                msg.textContent = '保存失败: ' + d.error;
+            }
+            if (tplAutoPending) { tplAutoPending = false; tplScheduleSave(); }
+        })
+        .catch(function (e) {
+            tplAutoBusy = false;
+            msg.textContent = '保存请求失败: ' + e;
+            if (tplAutoPending) { tplAutoPending = false; tplScheduleSave(); }
+        });
+}
+
 // 模板自动保存——任何改动 600ms 内落盘（不再有「保存并应用」按钮）；跟随默认的猫由后端 catcfg.tplbroadcast 同步
 var tplAutoTimer = null;
 var tplAutoBusy = false;
@@ -837,10 +930,15 @@ function loadTpl() {
             tplDefaultToolNames = d.defaultToolNames || '';
             tplAllTools = d.allTools || d.allToolNames || [];
             renderTplToolPack();
-            tplInjectList = (d.defaultInjectList || []).slice();
-            tplInjectDisabled = (d.defaultInjectDisabled || []).slice();
-            renderTplInject();
-            renderTplPacks(d.allPacks || [], d.defaultPacks || []);
+            tplAllPacks = d.allPacks || [];
+            if (tplProfileId === 'mau-default') {
+                tplInjectList = (d.defaultInjectList || []).slice();
+                tplInjectDisabled = (d.defaultInjectDisabled || []).slice();
+                renderTplInject();
+                renderTplPacks(tplAllPacks, d.defaultPacks || []);
+            } else {
+                applyTplProfileToEditors();
+            }
             renderRootChecks('tplRoots', d.allRoots || [], d.defaultEnabledRoots || [], '⚠ 未配置——新猫仅常驻 workspace 可用（勾选后新猫创建时继承）');
         })
         .catch(function () {
@@ -869,6 +967,7 @@ function saveTpl() {
     tplAutoBusy = true;
     var msg = document.getElementById('tplMsg');
     msg.textContent = '保存中…';
+    if (tplProfileId !== 'mau-default') { saveTplProfile(); return; }
     var payload = tplFormValues();
     fetch('/api/v1/cat-default', {
         method: 'POST',
@@ -978,7 +1077,7 @@ function wireBlockSelect(allId, boxId, cbClass) {
 wireBlockSelect('tplRootsAll', 'tplRoots', 'root-cb');
 wireBlockSelect('tplPacksAll', 'tplPacks', 'tpl-pack-cb');
 
-document.getElementById('tplRefresh').onclick = loadTpl;
+document.getElementById('tplRefresh').onclick = function () { loadTpl(); loadTplProfiles(); };
 document.getElementById('tplInjectAddBtn').onclick = function () {
     var input = document.getElementById('tplInjectAdd');
     var val = input.value.trim();
@@ -992,7 +1091,79 @@ document.getElementById('tplInjectAddBtn').onclick = function () {
     renderTplInject();
     tplScheduleSave();
 };
+// 前文方案切换 / 新建 / 删除——Mau默认 = cat-default（重新读 cat-default 填编辑面）；自建方案 = 方案池
+var tplProfileSelEl = document.getElementById('tplProfileSel');
+if (tplProfileSelEl) {
+    tplProfileSelEl.addEventListener('change', function () {
+        tplProfileId = this.value || 'mau-default';
+        renderTplProfileSel();
+        if (tplProfileId === 'mau-default') {
+            loadTpl();
+        } else {
+            applyTplProfileToEditors();
+        }
+    });
+}
+var tplProfileNewBtn = document.getElementById('tplProfileNew');
+if (tplProfileNewBtn) {
+    tplProfileNewBtn.onclick = function () {
+        var msg = document.getElementById('tplMsg');
+        var name = (typeof prompt === 'function') ? prompt('前文方案名（唯一）——新建后自填加载包与前文 List', '') : '';
+        if (name === null) { return; }
+        name = (name || '').trim();
+        if (!name) { msg.textContent = '方案名不能为空'; return; }
+        fetch('/api/v1/inject-profiles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                name: name,
+                packs: collectTplPacks(),
+                injectList: tplInjectList.slice(),
+                injectDisabled: tplInjectDisabled.slice()
+            })
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) {
+                    tplProfileId = d.id;
+                    msg.textContent = '已新建前文方案：' + name;
+                    loadTplProfiles().then(function () {
+                        renderTplProfileSel();
+                        applyTplProfileToEditors();
+                    });
+                } else {
+                    msg.textContent = '新建失败: ' + d.error;
+                }
+            })
+            .catch(function (e) { msg.textContent = '新建请求失败: ' + e; });
+    };
+}
+var tplProfileDelBtn = document.getElementById('tplProfileDel');
+if (tplProfileDelBtn) {
+    tplProfileDelBtn.onclick = function () {
+        var msg = document.getElementById('tplMsg');
+        if (tplProfileId === 'mau-default') { msg.textContent = '内置方案 Mau默认 不可删除'; return; }
+        if (typeof confirm === 'function' && !confirm('删除前文方案「' + tplProfileId + '」？')) { return; }
+        fetch('/api/v1/inject-profiles/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: tplProfileId })
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) {
+                    tplProfileId = 'mau-default';
+                    msg.textContent = '已删除前文方案';
+                    loadTplProfiles().then(function () { loadTpl(); });
+                } else {
+                    msg.textContent = '删除失败: ' + d.error;
+                }
+            })
+            .catch(function (e) { msg.textContent = '删除请求失败: ' + e; });
+    };
+}
 loadTpl();
+loadTplProfiles();
 
 // [段] 受控根编辑面（M3d 体验轮——workspace roots 管理员面；重启生效；LLM 工具面只读）
 var rootsList = [];

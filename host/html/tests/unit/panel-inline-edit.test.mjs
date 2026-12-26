@@ -103,7 +103,7 @@ const MODE_ROW = {
 test('运行模式——默认/备用列：默认行紫星 + 已是默认；非默认行灰星 + 设为默认 + 取消备用', () => {
   window.renderModes([MODE_ROW]);
   const tr = document.querySelector('#modesTable tbody tr');
-  expect(tr.children.length).toBe(7);
+  expect(tr.children.length).toBe(8);
   const tdOn = tr.children[0];
   expect(tdOn.querySelector('span').className).toBe('api-star-on');
   expect(tdOn.querySelector('span').textContent).toBe('★');
@@ -112,8 +112,9 @@ test('运行模式——默认/备用列：默认行紫星 + 已是默认；非�
   expect(tr.children[1].querySelector('select').value).toBe('主端点');
   expect(tr.children[2].querySelector('input').value).toBe('high');
   expect(tr.children[3].querySelector('select').value).toBe('max');
-  expect(tr.children[4].querySelector('select').value).toBe('0');
-  expect(tr.children[5].textContent).toBe('主端点：high：max');
+  expect(tr.children[4].querySelector('select').value).toBe('');
+  expect(tr.children[5].querySelector('select').value).toBe('0');
+  expect(tr.children[6].textContent).toBe('主端点：high：max');
 
   window.renderModes([Object.assign({}, MODE_ROW, { isDefault: false, isBackup: true })]);
   const tdOff = document.querySelector('#modesTable tbody tr').children[0];
@@ -139,7 +140,8 @@ test('运行模式——行内编辑提交整行载荷 + 设为默认 / 设备�
     endpointName: '主端点',
     model: 'low-model',
     thinking: 'max',
-    mountLevel: 0
+    mountLevel: 0,
+    baseMountId: ''
   });
 
   // 设为默认（非默认行首按钮）
@@ -168,7 +170,7 @@ test('运行模式——行内编辑提交整行载荷 + 设为默认 / 设备�
   await tick();
   const adds = callsTo('/api/v1/llm-modes');
   expect(adds.length).toBeGreaterThanOrEqual(1);
-  expect(adds[0].body).toEqual({ endpointName: '主端点', model: 'mid', thinking: 'low', mountLevel: 0 });
+  expect(adds[0].body).toEqual({ endpointName: '主端点', model: 'mid', thinking: 'low', mountLevel: 0, baseMountId: '' });
 });
 
 test('运行模式——端点别名是下拉（选项=池端点）+ 挂载档位改动提交 mountLevel', async () => {
@@ -184,15 +186,41 @@ test('运行模式——端点别名是下拉（选项=池端点）+ 挂载档�
   expect(Array.from(newEndSel.options).map((o) => o.value)).toEqual(['', '主端点']);
   expect(newEndSel.options[0].textContent).toContain('复制默认模式');
   newEndSel.value = '';
-  const mountSel = tr.children[4].querySelector('select');
+  const mountSel = tr.children[5].querySelector('select');
   expect(mountSel).not.toBeNull();
   expect(mountSel.value).toBe('0');
+  // L3挂载四档新名（0 无：不携带 / 1 普通：仅readme / 2 专家：L3主目录 / 3 精通：L3全目录+skill）
+  expect(Array.from(mountSel.options).map((o) => o.textContent)).toEqual(['无：不携带', '普通：仅readme', '专家：L3主目录', '精通：L3全目录+skill']);
   mountSel.value = '2';
   mountSel.dispatchEvent(new Event('change'));
   await tick();
   const edits = callsTo('/api/v1/llm-modes/edit');
   expect(edits.length).toBe(1);
   expect(edits[0].body.mountLevel).toBe(2);
+});
+
+test('运行模式——基础挂载列（前文方案下拉）+ 改动提交 baseMountId', async () => {
+  captureFetch();
+  window.injectProfiles = [
+    { id: 'mau-default', name: 'Mau默认', builtin: true },
+    { id: 'p-2', name: '写作方案' }
+  ];
+  window.renderModes([Object.assign({}, MODE_ROW, { baseMountId: 'mau-default' })]);
+  const tr = document.querySelector('#modesTable tbody tr');
+  const baseSel = tr.children[4].querySelector('select');
+  expect(baseSel).not.toBeNull();
+  expect(Array.from(baseSel.options).map((o) => o.value)).toEqual(['', 'mau-default', 'p-2']);
+  expect(Array.from(baseSel.options).map((o) => o.textContent)).toEqual(['（未设——用猫自身前文）', 'Mau默认', '写作方案']);
+  expect(baseSel.value).toBe('mau-default');
+  baseSel.value = 'p-2';
+  baseSel.dispatchEvent(new Event('change'));
+  await tick();
+  const edits = callsTo('/api/v1/llm-modes/edit');
+  expect(edits.length).toBe(1);
+  expect(edits[0].body.baseMountId).toBe('p-2');
+  expect(edits[0].body.mountLevel).toBe(0);
+  window.injectProfiles = [];
+  window.renderModes([MODE_ROW]);
 });
 
 test('运行模式——端点有测试绑定模型时模型列是下拉（快速选）；无绑定回落文本输入', () => {

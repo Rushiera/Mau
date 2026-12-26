@@ -11,6 +11,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"cathome5/host/admin"
 	"cathome5/host/config"
 	"cathome5/host/inject"
 	"cathome5/host/session"
@@ -454,6 +455,7 @@ func (r *commandRouter) rebuildSpecsFor(catID string, sess *session.Session, cfg
 // buildInjectSurface 构建注入面——提示词 + 注入报告 JSON + 清单条数。
 //
 // baseRole 三路：cat-default.cfg baseRole → 内置 FallbackBaseRole；persona / injectList 取 cat.cfg。
+// 注入清单按生效运行模式重算：基础挂载（前文方案）替换基础段 + L3挂载档位重算挂载段。
 func (r *commandRouter) buildInjectSurface(cfg *config.CatCfg, specs []session.ToolSpec) (prompt, report string, count int) {
 	svc := &fs.Service{Roots: fsRoots(r.Workspace)}
 	resolve := func(spec string) (string, error) { return svc.Resolve(spec, false) }
@@ -463,7 +465,16 @@ func (r *commandRouter) buildInjectSurface(cfg *config.CatCfg, specs []session.T
 	if tpl, err := config.LoadCatDefault(filepath.Join(r.DataRoot, "config", "cat-default.cfg")); err == nil && tpl != nil {
 		baseRole = strings.TrimSpace(tpl.BaseRole)
 	}
-	result := inject.BuildPrompt(resolve, readText, baseRole, cfg.Persona, cfg.InjectList, logf)
+	injectList := cfg.InjectList
+	if baseMountId := config.ResolveBaseMountId(cfg); baseMountId != "" {
+		if p, ok := config.FindInjectProfile(r.DataRoot, baseMountId); ok {
+			injectList = config.EnabledProfileInject(p)
+		}
+	}
+	level := config.ResolveMountLevel(cfg)
+	listBuilder := &admin.Deps{DataRoot: r.DataRoot, Workspace: r.Workspace}
+	injectList = listBuilder.BuildInjectListWithMount(injectList, cfg.ProjectMount, cfg.ProjectMount, level)
+	result := inject.BuildPrompt(resolve, readText, baseRole, cfg.Persona, injectList, logf)
 	mountDesc := inject.ProjectSummaryOf(resolve, cfg.ProjectMount, logf)
 	// 工具段——工具包模式：所有包内工具归入「工具包 <名>」一组（具体工具名与包声明逐件对应）；
 	// mau 模式照旧按工具组（ownerFlow）聚合。
@@ -476,9 +487,9 @@ func (r *commandRouter) buildInjectSurface(cfg *config.CatCfg, specs []session.T
 			ownerFlow[tool.Name] = "工具包 " + pack.Name
 		}
 	}
-	report = inject.BuildReportJSON(result.Files, cfg.InjectList, specs, ownerFlow,
-		cfg.ProjectMount, config.ResolveMountLevel(cfg), cfg.MountAuto, mountDesc, toolPackID)
-	return result.Prompt, report, len(cfg.InjectList)
+	report = inject.BuildReportJSON(result.Files, injectList, specs, ownerFlow,
+		cfg.ProjectMount, level, cfg.MountAuto, mountDesc, toolPackID)
+	return result.Prompt, report, len(injectList)
 }
 
 // applySessionAuth 重算会话授权面——名单落盘即改本次运行的可调工具集（注入面仍新会话刷新）。

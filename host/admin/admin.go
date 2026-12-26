@@ -162,6 +162,10 @@ func Register(mux *http.ServeMux, d *Deps) {
 	mux.HandleFunc("POST /api/v1/inject/project", d.handleInjectProjectPost)
 	mux.HandleFunc("GET /api/v1/inject/auto", d.handleInjectAutoGet)
 	mux.HandleFunc("POST /api/v1/inject/auto", d.handleInjectAutoPost)
+	// [段12b] 前文方案池（基础挂载）——加载包 + 前文 List 的命名方案（运行模式「基础挂载」下拉数据源）
+	mux.HandleFunc("GET /api/v1/inject-profiles", d.handleInjectProfilesGet)
+	mux.HandleFunc("POST /api/v1/inject-profiles", d.handleInjectProfilesPost)
+	mux.HandleFunc("POST /api/v1/inject-profiles/delete", d.handleInjectProfilesDelete)
 	// [段13] 配队（Group）数据面——组列表 / 建改 / 启停 / 删除 / 消息流 / 投递 / 宿主端口
 	mux.HandleFunc("GET /api/v1/groups", d.handleGroupsGet)
 	mux.HandleFunc("POST /api/v1/groups", d.handleGroupsPost)

@@ -23,8 +23,10 @@ type llmModeItem struct {
 	Model string `json:"model"`
 	// Thinking 思考强度（low / high / max）
 	Thinking string `json:"thinking"`
-	// MountLevel 挂载档位（0=跟随每猫兼容位 / 1=普通 / 2=专家 / 3=精通）
+	// MountLevel L3挂载档位（0=无：不携带 / 1=普通：仅readme / 2=专家：L3主目录 / 3=精通：L3全目录+skill）
 	MountLevel int `json:"mountLevel"`
+	// BaseMountId 基础挂载（前文方案身份；"" = 未设——沿用猫自身前文）
+	BaseMountId string `json:"baseMountId"`
 	// Label 模式计划文本（端点名称：模型：思考）
 	Label string `json:"label"`
 	// IsDefault 默认模式标记
@@ -57,6 +59,7 @@ func modeItemOf(mode config.LlmModeConfig) llmModeItem {
 		Model:        mode.Model,
 		Thinking:     mode.Thinking,
 		MountLevel:   mode.MountLevel,
+		BaseMountId:  mode.BaseMountId,
 		Label:        mode.Label(),
 		IsDefault:    mode.IsDefault,
 		IsBackup:     mode.IsBackup,
@@ -125,7 +128,13 @@ func (d *Deps) parseModeFields(fields map[string]json.RawMessage) (config.LlmMod
 	mountLevel := 0
 	if raw, present := fields["mountLevel"]; present && len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &mountLevel); err != nil || mountLevel < 0 || mountLevel > config.MountLevelMaster {
-			return config.LlmModeConfig{}, "mountLevel 非法（0 跟随 / 1 普通 / 2 专家 / 3 精通）"
+			return config.LlmModeConfig{}, "mountLevel 非法（0 无 / 1 普通 / 2 专家 / 3 精通）"
+		}
+	}
+	baseMountId := strings.TrimSpace(fieldString(fields, "baseMountId"))
+	if baseMountId != "" {
+		if _, ok := config.FindInjectProfile(d.DataRoot, baseMountId); !ok {
+			return config.LlmModeConfig{}, "基础挂载方案不存在：" + baseMountId
 		}
 	}
 	return config.LlmModeConfig{
@@ -134,6 +143,7 @@ func (d *Deps) parseModeFields(fields map[string]json.RawMessage) (config.LlmMod
 		Model:         model,
 		Thinking:      thinking,
 		MountLevel:    mountLevel,
+		BaseMountId:   baseMountId,
 	}, ""
 }
 
@@ -165,6 +175,7 @@ func (d *Deps) handleLlmModesPost(w http.ResponseWriter, r *http.Request) {
 			Model:         def.Model,
 			Thinking:      def.Thinking,
 			MountLevel:    def.MountLevel,
+			BaseMountId:   def.BaseMountId,
 		}
 		if err := d.LlmModeStore.Save(cfg); err != nil {
 			writeErr(w, err.Error())

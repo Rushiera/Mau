@@ -190,7 +190,7 @@ function irToolLineHtml(g) {
 /// 缺 mountLevel 的旧注入报告按 mountExpert 回落（true→专家 / false→普通）。
 /// data-ir-expert 保留作稳定选择器（兼容既有引用），data-level 承载当前档位数字。
 function irLevelFromPayload(d) {
-    if (d && typeof d.mountLevel === 'number' && d.mountLevel >= 1 && d.mountLevel <= 3) {
+    if (d && typeof d.mountLevel === 'number' && d.mountLevel >= 0 && d.mountLevel <= 3) {
         return d.mountLevel;
     }
     return (d && d.mountExpert === false) ? 1 : 2;
@@ -221,6 +221,7 @@ function irExtraK(mount, files, level) {
 
 function irLevelLabel(level, extraK) {
     var k = (typeof extraK === 'number') ? extraK : null;
+    if (level === 0) { return '🚫 无：不携带'; }
     if (level === 1) { return '📄 普通：仅 readme'; }
     if (level === 3) {
         if (k === null) { return '🎓 精通 +…k'; }
@@ -234,7 +235,7 @@ function irExpertBtnHtml(level, extraK) {
     var on = level >= 2;
     var cls = 'ir-btn ir-expert' + (on ? ' on' : '') + (level === 3 ? ' master' : '');
     return '<button class="' + cls + '" data-ir-expert="1" data-level="' + level + '"'
-        + ' title="点击切换档位（普通→专家→精通→普通）：普通=L3 仅 readme；专家=L3 整目录；精通=专家 + skill package 整目录（放开仅 _index）+ L3/&lt;项目&gt; 递归全部文件">'
+        + ' title="点击切换档位（无→普通→专家→精通→无）：无=不携带 L3；普通=L3 仅 readme；专家=L3 主目录；精通=专家 + skill package 整目录（放开仅 _index）+ L3/&lt;项目&gt; 递归全部文件">'
         + irLevelLabel(level, extraK) + '</button>';
 }
 
@@ -475,7 +476,7 @@ function irBindMount(bubble, mountNow, levelNow) {
     var hint = bubble.querySelector('.ir-hint');
     var expBtn = bubble.querySelector('[data-ir-expert]');
     var autoBtn = bubble.querySelector('[data-ir-auto]');
-    levelNow = (typeof levelNow === 'number' && levelNow >= 1 && levelNow <= 3) ? levelNow : 2;
+    levelNow = (typeof levelNow === 'number' && levelNow >= 0 && levelNow <= 3) ? levelNow : 2;
 
     // 自动识别开关——按钮常驻操作条（未挂载也显示）；状态向宿主取，点击切换
     if (autoBtn) {
@@ -591,12 +592,13 @@ function irBindMount(bubble, mountNow, levelNow) {
             });
     };
 
-    // 档位按钮——挂载中点击 = 进下一档（普通 1 → 专家 2 → 精通 3 → 普通 1）；未挂载时不渲染
+    // 档位按钮——挂载中点击 = 进下一档（普通 1 → 专家 2 → 精通 3 → 普通 1；无 0 → 普通 1）；未挂载时不渲染
+    // 猫级显式档不写 0（0 在挂载写面 = 清除显式、回落生效模式档位）
     function bindLevelClick() {
         if (!expBtn) { return; }
         expBtn.onclick = function () {
             if (!mountNow) { return; }
-            var next = levelNow >= 3 ? 1 : levelNow + 1;
+            var next = (levelNow >= 1 && levelNow < 3) ? levelNow + 1 : 1;
             post(mountNow, next);
         };
     }
