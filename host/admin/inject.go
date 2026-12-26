@@ -361,17 +361,34 @@ func (d *Deps) applyInjectProject(catKey, project string, level int, levelSet bo
 	return d.applyInjectProjectCat(id, name, sess, proj, level, levelSet, rebuild)
 }
 
-// applyMountLevel 把显式档位写进 cat.cfg——只认「真实切档」，挂载动作带的当前档位不固化。
+// applyMountLevel 把显式切档写进「生效运行模式」的 L3挂载（2026-12-26 起档位唯一归属运行模式）——
+// 旧「每猫显式 projectMountLevel」层退役：不再新写（只在无模式池时由 ResolveMountLevel 兜底读）。
 //
-// 三条判据（2026-11-20 修：挂载 / 取消挂载曾无条件写每猫显式档，把「全局默认」固化成一次性快照——
-// 之后改 mount.level 对任何挂载过的猫永远无效）：
-//   - levelSet && level==0：清除每猫显式档，回到跟随全局（POST body level:0 的语义）——
-//     清除与挂载状态无关：取消挂载路径也能用它清残留显式档
-//   - levelSet && level>0 && project 为空：不写——取消挂载不是切档
-//   - levelSet && level>0 && project 非空：只有与当前生效档位不同才写——挂载带当前档 = 不固化
+// 判据：
+//   - levelSet && project == ""：取消挂载不是切档——不写（沿用现行档）
+//   - levelSet && project != "" && level != 现行生效档位：写回生效运行模式（LlmModeStore.Save）
+//   - 其它：不写
 //
+// 无模式池（未装配 / 空池）时回落旧口径（写每猫显式档）。
 // 返回生效档位（后续清单 / 文案 / 自报头一律用本值）。
-func applyMountLevel(cfg *config.CatCfg, level int, levelSet bool, project string) int {
+func (d *Deps) applyMountLevel(cfg *config.CatCfg, sess *session.Session, level int, levelSet bool, project string) int {
+	if active, ok := ResolveActiveMode(sess, d.LlmModeStore); ok {
+		cur := active.MountLevel
+		if levelSet && project != "" && level >= 0 && level <= config.MountLevelMaster && level != cur {
+			// 取池内原条目改档——不能用 ResolveActiveMode 的返回值（它已叠加本猫 模型/思考 调整，
+			// 整条 Save 会把本猫调整写回共享模式）
+			if raw, found := d.LlmModeStore.TryGet(active.ModeID); found {
+				raw.MountLevel = level
+				if err := d.LlmModeStore.Save(raw); err != nil {
+					d.logInject(2, "改运行模式 L3挂载档位失败："+err.Error())
+					return cur
+				}
+				d.logInject(1, "运行模式 L3挂载已改："+raw.Label()+"（"+raw.ModeID+"）→ "+strconv.Itoa(level))
+				cur = level
+			}
+		}
+		return cur
+	}
 	if levelSet {
 		if level == 0 {
 			cfg.ProjectMountLevel = 0
@@ -464,7 +481,7 @@ func (d *Deps) applyInjectProjectCat(catID, displayName string, sess *session.Se
 		d.logInject(2, "挂载补件（cat="+displayName+"）："+warning)
 	}
 	oldMount := cfg.ProjectMount
-	useLevel := applyMountLevel(cfg, level, levelSet, project)
+	useLevel := d.applyMountLevel(cfg, sess, level, levelSet, project)
 	next := d.buildInjectListWithMount(cfg.InjectList, project, oldMount, useLevel, d.mountOffFor(project))
 	cfg.InjectList = next
 	cfg.ProjectMount = project
@@ -531,8 +548,9 @@ func (d *Deps) applyInjectProjectDefault(project string, level int, levelSet boo
 	for _, warning := range warnings {
 		d.logInject(2, "挂载补件（cat=majordomo）："+warning)
 	}
+	sess := d.sessionFor("majordomo")
 	oldMount := cfg.ProjectMount
-	useLevel := applyMountLevel(cfg, level, levelSet, project)
+	useLevel := d.applyMountLevel(cfg, sess, level, levelSet, project)
 	next := d.buildInjectListWithMount(cfg.InjectList, project, oldMount, useLevel, d.mountOffFor(project))
 	cfg.InjectList = next
 	cfg.ProjectMount = project
@@ -548,7 +566,7 @@ func (d *Deps) applyInjectProjectDefault(project string, level int, levelSet boo
 		return injectFailResponse{OK: false, Reason: "cat.cfg 写入失败: " + err.Error()}, nil
 	}
 	// 自报身份同步——项目 / 模式 / Job 清单进请求附加头容器（未挂载 = 空，适配层整组不发）
-	if sess := d.sessionFor("majordomo"); sess != nil {
+	if sess != nil {
 		sess.SetSelfTagMount(project, MountModeText(project, useLevel), BuildJobList(next))
 	}
 	// 会话未开始对话 → 立即重建（等同新会话重注入）；已有对话 → 只落盘，下个新会话生效

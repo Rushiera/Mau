@@ -688,66 +688,103 @@ func TestParseMountLevel(t *testing.T) {
 	}
 }
 
-// TestApplyMountLevelNoPin 挂载动作带的当前档位不固化——挂载后改全局 mount.level 仍生效
-// （2026-11-20 判例：挂载/取消挂载曾无条件写每猫显式档，把全局默认变成一次性快照）。
-func TestApplyMountLevelNoPin(t *testing.T) {
-	config.SetDefaultMountLevel(config.MountLevelExpert)
-	defer config.SetDefaultMountLevel(0)
-	cfg := &config.CatCfg{ProjectMountExpert: true}
-	if got := applyMountLevel(cfg, config.MountLevelExpert, true, "Mau"); got != config.MountLevelExpert {
-		t.Fatalf("生效档位 = %d，期望 %d", got, config.MountLevelExpert)
+// TestApplyMountLevelWritesActiveMode 显式切档写进「生效运行模式」的 L3挂载（2026-12-26 档位唯一归属运行模式）——
+// 与现行档不同才写；同档不写；取消挂载不写；level=0 = 四档之「无：不携带」照写（挂载场景）。
+func TestApplyMountLevelWritesActiveMode(t *testing.T) {
+	modeStore, defaultID, _ := newChatFaceModeStore(t)
+	deps := &Deps{LlmModeStore: modeStore}
+	sess := session.NewSession("", session.NewContext(), nil, nil)
+	sess.SetCatRunModeAdjust(defaultID, "m-cat", "low") // 本猫模型/思考调整——写档不得把它写回模式
+	// newChatFaceModeStore 默认模式 MountLevel=0 → 切到专家（2）
+	if got := deps.applyMountLevel(&config.CatCfg{}, sess, config.MountLevelExpert, true, "Mau"); got != config.MountLevelExpert {
+		t.Fatalf("切档后生效档位 = %d，期望 %d", got, config.MountLevelExpert)
 	}
-	if cfg.ProjectMountLevel != 0 {
-		t.Fatalf("挂载带当前档不应固化，落盘档位 = %d", cfg.ProjectMountLevel)
+	if mode, ok := modeStore.TryGet(defaultID); !ok || mode.MountLevel != config.MountLevelExpert {
+		t.Fatalf("模式池 mountLevel 未写入：%+v ok=%v", mode, ok)
+	}
+	if mode, _ := modeStore.TryGet(defaultID); mode.Model != "m-primary" || mode.Thinking != "high" {
+		t.Fatalf("写档不应把本猫模型/思考调整写回模式：%+v", mode)
+	}
+	// 挂载带当前档 = 同档不写（档位保持）
+	if got := deps.applyMountLevel(&config.CatCfg{}, sess, config.MountLevelExpert, true, "Mau"); got != config.MountLevelExpert {
+		t.Fatalf("同档挂载应保持 %d，实际 %d", config.MountLevelExpert, got)
+	}
+	// 取消挂载（project 空）不切档
+	if got := deps.applyMountLevel(&config.CatCfg{}, sess, config.MountLevelNormal, true, ""); got != config.MountLevelExpert {
+		t.Fatalf("取消挂载不应切档，实际 %d", got)
+	}
+	if mode, _ := modeStore.TryGet(defaultID); mode.MountLevel != config.MountLevelExpert {
+		t.Fatalf("取消挂载改到了模式档位：%d", mode.MountLevel)
+	}
+	// level=0（无：不携带）挂载场景照写
+	if got := deps.applyMountLevel(&config.CatCfg{}, sess, 0, true, "Mau"); got != 0 {
+		t.Fatalf("level=0 应写无档，实际 %d", got)
+	}
+	if mode, _ := modeStore.TryGet(defaultID); mode.MountLevel != 0 {
+		t.Fatalf("模式 mountLevel 应=0，实际 %d", mode.MountLevel)
 	}
 }
 
-// TestApplyMountLevelExplicit 真实切档才写每猫显式档。
-func TestApplyMountLevelExplicit(t *testing.T) {
+// TestApplyMountLevelFallbackWithoutModeStore 无模式池（未装配）→ 旧口径兜底（写每猫显式档）。
+func TestApplyMountLevelFallbackWithoutModeStore(t *testing.T) {
 	config.SetDefaultMountLevel(config.MountLevelExpert)
 	defer config.SetDefaultMountLevel(0)
+	deps := &Deps{}
 	cfg := &config.CatCfg{ProjectMountExpert: true}
-	if got := applyMountLevel(cfg, config.MountLevelMaster, true, "Mau"); got != config.MountLevelMaster {
-		t.Fatalf("生效档位 = %d，期望 %d", got, config.MountLevelMaster)
+	if got := deps.applyMountLevel(cfg, nil, config.MountLevelMaster, true, "Mau"); got != config.MountLevelMaster {
+		t.Fatalf("兜底切档 = %d，期望 %d", got, config.MountLevelMaster)
 	}
 	if cfg.ProjectMountLevel != config.MountLevelMaster || !cfg.ProjectMountExpert {
-		t.Fatalf("显式切档未落盘: level=%d expert=%v", cfg.ProjectMountLevel, cfg.ProjectMountExpert)
+		t.Fatalf("兜底显式档未写: level=%d expert=%v", cfg.ProjectMountLevel, cfg.ProjectMountExpert)
 	}
-}
-
-// TestApplyMountLevelClear level=0 清除显式档——回到跟随全局。
-func TestApplyMountLevelClear(t *testing.T) {
-	config.SetDefaultMountLevel(config.MountLevelExpert)
-	defer config.SetDefaultMountLevel(0)
-	cfg := &config.CatCfg{ProjectMountLevel: config.MountLevelMaster, ProjectMountExpert: true}
-	if got := applyMountLevel(cfg, 0, true, "Mau"); got != config.MountLevelExpert {
-		t.Fatalf("清除后生效档位 = %d，期望全局 %d", got, config.MountLevelExpert)
+	// level=0 清显式档 → 回全局兜底
+	if got := deps.applyMountLevel(cfg, nil, 0, true, "Mau"); got != config.MountLevelExpert {
+		t.Fatalf("清除后兜底档位 = %d，期望全局 %d", got, config.MountLevelExpert)
 	}
 	if cfg.ProjectMountLevel != 0 {
-		t.Fatalf("显式档未清除: %d", cfg.ProjectMountLevel)
+		t.Fatalf("兜底显式档未清: %d", cfg.ProjectMountLevel)
 	}
 }
 
-// TestApplyMountLevelUnmount 取消挂载不改档位——档位不是挂载状态的一部分。
-func TestApplyMountLevelUnmount(t *testing.T) {
-	config.SetDefaultMountLevel(config.MountLevelExpert)
-	defer config.SetDefaultMountLevel(0)
-	cfg := &config.CatCfg{ProjectMountLevel: config.MountLevelMaster, ProjectMountExpert: true}
-	_ = applyMountLevel(cfg, config.MountLevelNormal, true, "")
-	if cfg.ProjectMountLevel != config.MountLevelMaster {
-		t.Fatalf("取消挂载不应改档位，落盘 = %d", cfg.ProjectMountLevel)
+// TestInjectProjectFollowsModeMountLevel 挂载动作跟随生效运行模式档位（2026-12-26 bug② 回归）——
+// 每猫显式 projectMountLevel=1 的旧猫 + 默认模式 mountLevel=2 → 挂载走专家档。
+func TestInjectProjectFollowsModeMountLevel(t *testing.T) {
+	deps, root := newTestDeps(t)
+	seedFullProject(t, root, "Demo")
+	modeStore, defaultID, _ := newChatFaceModeStore(t)
+	def, _ := modeStore.TryGet(defaultID)
+	def.MountLevel = config.MountLevelExpert
+	if err := modeStore.Save(def); err != nil {
+		t.Fatalf("写模式档失败: %v", err)
 	}
-}
-
-// TestApplyMountLevelClearWithoutProject level=0 清除与挂载状态无关——未挂载猫的残留显式档也能清。
-func TestApplyMountLevelClearWithoutProject(t *testing.T) {
-	config.SetDefaultMountLevel(config.MountLevelExpert)
-	defer config.SetDefaultMountLevel(0)
-	cfg := &config.CatCfg{ProjectMountLevel: config.MountLevelMaster, ProjectMountExpert: true}
-	if got := applyMountLevel(cfg, 0, true, ""); got != config.MountLevelExpert {
-		t.Fatalf("清除后生效档位 = %d，期望全局 %d", got, config.MountLevelExpert)
+	deps.LlmModeStore = modeStore
+	config.SetActiveModeStore(modeStore)
+	defer config.SetActiveModeStore(nil)
+	// 旧猫显式档 1（历史遗留）——不再压制模式档
+	cfgPath := filepath.Join(root, "sessions", "majordomo", "cat.cfg")
+	cfg, err := config.LoadCatCfg(cfgPath)
+	if err != nil {
+		t.Fatalf("读 cat.cfg 失败: %v", err)
 	}
-	if cfg.ProjectMountLevel != 0 {
-		t.Fatalf("显式档未清除: %d", cfg.ProjectMountLevel)
+	cfg.ProjectMountLevel = config.MountLevelNormal
+	if err := config.SaveCatCfg(cfgPath, cfg); err != nil {
+		t.Fatalf("写 cat.cfg 失败: %v", err)
+	}
+	if got := config.ResolveMountLevel(cfg); got != config.MountLevelExpert {
+		t.Fatalf("模式档应压制每猫显式档，实际 %d", got)
+	}
+	rec := do(t, deps, "POST", "/api/v1/inject/project", `{"cat":"majordomo","project":"Demo"}`)
+	if rec.Code != 200 {
+		t.Fatalf("状态码 %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "专家") {
+		t.Fatalf("挂载文案应为专家档: %s", rec.Body.String())
+	}
+	cfg, _ = config.LoadCatCfg(cfgPath)
+	if cfg.ProjectMountLevel != config.MountLevelNormal {
+		t.Fatalf("挂载不应改写旧显式档: %d", cfg.ProjectMountLevel)
+	}
+	if !contains(cfg.InjectList, "ccbp:L3/Demo") || contains(cfg.InjectList, "ccbp:L3/Demo/readme.md") {
+		t.Fatalf("专家档清单应为 L3 整目录条目（非 readme 单件）: %v", cfg.InjectList)
 	}
 }

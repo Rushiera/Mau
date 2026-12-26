@@ -88,10 +88,10 @@ func TestResolveMountLevelZeroIsNone(t *testing.T) {
 	if got := ResolveMountLevel(nil); got != 0 {
 		t.Fatalf("默认模式 mountLevel=0 → 无（0），实际 %d", got)
 	}
-	// 每猫显式档位仍最优先
+	// 2026-12-26：生效运行模式档位唯一权威——每猫显式档不再压制模式档（旧显式档忽略）
 	cfg := &CatCfg{ProjectMountLevel: MountLevelNormal}
-	if got := ResolveMountLevel(cfg); got != MountLevelNormal {
-		t.Fatalf("每猫显式档位应最优先，实际 %d", got)
+	if got := ResolveMountLevel(cfg); got != 0 {
+		t.Fatalf("模式档 0 应压制每猫显式档，实际 %d", got)
 	}
 	// 无模式池 → 旧全局回落仍生效
 	SetActiveModeStore(nil)
@@ -127,14 +127,14 @@ func TestResolveBaseMountId(t *testing.T) {
 }
 
 // TestResolveForMode 以「已解析的生效运行模式」算 L3挂载 / 基础挂载（会话角色 / 会话选定已由调用方解析）——
-// active 直接生效（含 0 档）；每猫显式 projectMountLevel 仍最优先；nil = 空。
+// active 直接生效（含 0 档）；每猫显式 projectMountLevel 不再压制 active；nil = 空。
 func TestResolveForMode(t *testing.T) {
 	active := &LlmModeConfig{MountLevel: MountLevelNormal, BaseMountId: "p-backup"}
 	if got := ResolveMountLevelForMode(&CatCfg{}, active); got != MountLevelNormal {
 		t.Fatalf("active 普通档应生效，实际 %d", got)
 	}
-	if got := ResolveMountLevelForMode(&CatCfg{ProjectMountLevel: MountLevelMaster}, active); got != MountLevelMaster {
-		t.Fatalf("每猫显式档位应优先于 active，实际 %d", got)
+	if got := ResolveMountLevelForMode(&CatCfg{ProjectMountLevel: MountLevelMaster}, active); got != MountLevelNormal {
+		t.Fatalf("active 应优先于每猫显式档，实际 %d", got)
 	}
 	zero := &LlmModeConfig{MountLevel: 0}
 	if got := ResolveMountLevelForMode(&CatCfg{}, zero); got != 0 {

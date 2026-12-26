@@ -34,8 +34,10 @@ type CatCfg struct {
 	InjectList []string `json:"injectList"`
 	// ProjectMount 当前挂载项目名（空 = 未挂载）
 	ProjectMount string `json:"projectMount"`
-	// ProjectMountLevel 项目挂载档位（1=普通 2=专家 3=精通；0=未设置，回落从 ProjectMountExpert 推导）。
-	// 唯一真相源——三档语义：普通=L3 仅 readme；专家=L3 整目录（一级 *.md）；
+	// ProjectMountLevel 项目挂载档位（1=普通 2=专家 3=精通；0=未设置）。
+	// 2026-12-26 起已退役：档位唯一归属「生效运行模式的 L3挂载」（LlmModeConfig.MountLevel），
+	// 本字段只在无模式池时作 ResolveMountLevel 的旧链兜底（不再新写）；
+	// 三档语义：普通=L3 仅 readme；专家=L3 整目录（一级 *.md）；
 	// 精通=专家 + skill package 整目录 + L3/<项目> 递归全部文件。omitempty 保证 0 不落盘（旧 cat.cfg 字节形态不变）。
 	ProjectMountLevel int `json:"projectMountLevel,omitempty"`
 	// ProjectMountExpert 专家模式兼容位（缺省 true）——旧 cat.cfg / 旧 HTTP 调用方仍认它。
@@ -162,15 +164,18 @@ func modeMountLevelFor(cfg *CatCfg) (int, bool) {
 // 3 精通：L3全目录+skill）。
 // 读面单点：挂载清单、注入报告、自报头、前端按钮态全部经本函数，禁第二份推导。
 //
-// 优先级：① 每猫显式档位（projectMountLevel 非 0）→ ② 生效运行模式的 L3挂载
-// （本猫独立选定模式 → 默认模式；**0 = 无：不携带直接生效——不设「跟随」档**）
-// → ③ 无模式池时兜底：旧全局 mount.level → ④ 每猫 projectMountExpert 兼容位 → ⑤ 硬默认专家。
+// 优先级：① 生效运行模式的 L3挂载（本猫独立选定模式 → 默认模式；**0 = 无：不携带直接生效——
+// 不设「跟随」档**）→ ② 无模式池时兜底：每猫显式 projectMountLevel（已退役、不再新写）
+// → ③ 旧全局 mount.level → ④ 每猫 projectMountExpert 兼容位 → ⑤ 硬默认专家。
+//
+// 2026-12-26：档位唯一归属运行模式——每猫显式档不再压制模式档（旧「显式档优先」曾把模式里选的
+// 专家压成普通：注入报告 / 挂载沿用旧显式档）。
 func ResolveMountLevel(cfg *CatCfg) int {
-	if cfg != nil && cfg.ProjectMountLevel != 0 {
-		return NormalizeMountLevel(cfg.ProjectMountLevel)
-	}
 	if level, ok := modeMountLevelFor(cfg); ok {
 		return level
+	}
+	if cfg != nil && cfg.ProjectMountLevel != 0 {
+		return NormalizeMountLevel(cfg.ProjectMountLevel)
 	}
 	if global := DefaultMountLevel(); global != 0 {
 		return NormalizeMountLevel(global)
@@ -204,11 +209,9 @@ func ResolveBaseMountId(cfg *CatCfg) string { return modeBaseMountIdFor(cfg) }
 
 // ResolveMountLevelForMode 以「已解析的生效运行模式」算 L3 挂载档位——
 // 生效模式（会话级选定 → 本猫独立选定 → 备用角色 → 默认）由调用方经 admin.ResolveActiveMode 解析后传入；
-// 每猫显式 projectMountLevel 非 0 仍优先；active=nil 回落 ResolveMountLevel(cfg)（旧行为）。
+// active 直接生效（含 0 档——2026-12-26 起档位唯一归属运行模式，每猫显式档不再压制）；
+// active=nil 回落 ResolveMountLevel(cfg)（旧行为）。
 func ResolveMountLevelForMode(cfg *CatCfg, active *LlmModeConfig) int {
-	if cfg != nil && cfg.ProjectMountLevel != 0 {
-		return NormalizeMountLevel(cfg.ProjectMountLevel)
-	}
 	if active != nil {
 		return active.MountLevel
 	}

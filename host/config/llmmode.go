@@ -24,7 +24,8 @@ type LlmModeConfig struct {
 	// Thinking 思考强度（low / high / max）
 	Thinking string `json:"thinking"`
 	// MountLevel L3挂载档位（0=无：不携带 / 1=普通：仅readme / 2=专家：L3主目录 / 3=精通：L3全目录+skill）——
-	// L3挂载打包进运行模式：本猫无显式 projectMountLevel 时按生效模式档位挂载（0 = 无，不回落）。
+	// L3挂载打包进运行模式（档位唯一权威）：生效模式的该字段直接决定挂载档位（0 = 无，不回落）；
+	// 旧每猫显式 projectMountLevel 已退役（不再压制本字段）。
 	MountLevel int `json:"mountLevel"`
 	// BaseMountId 基础挂载（前文方案身份）——"" = 未设（沿用猫自身前文清单）；"mau-default" = 内置 Mau默认；
 	// 其余 = 自建前文方案 id（data:config/inject-profiles.json）。生效 = 按方案启用集替换猫的基础前文段。

@@ -163,7 +163,8 @@ func TestLlmAPIFindByDisplayName(t *testing.T) {
 
 // TestLlmModeMountLevelResolve 运行模式挂载档位——mount.level 打包进运行模式。
 // 判据：本猫独立选定模式（runModeAdjust.modeId）的 mountLevel 优先于默认模式；
-// 每猫显式 projectMountLevel 仍最优先；非法 mountLevel 被归一校验拒绝。
+// 每猫显式 projectMountLevel 不再压制模式档（2026-12-26 退役）；
+// 非法 mountLevel 被归一校验拒绝。
 func TestLlmModeMountLevelResolve(t *testing.T) {
 	store, _ := newTestModeStore(t)
 	def := LlmModeConfig{SchemaVersion: 1, ModeID: "11111111-1111-1111-1111-111111111111", EndpointName: "主站", Model: "m1", Thinking: "high", MountLevel: 2}
@@ -184,8 +185,8 @@ func TestLlmModeMountLevelResolve(t *testing.T) {
 		t.Fatalf("本猫独立选定模式 mountLevel=1 → 普通，实际 %d", got)
 	}
 	cfg.ProjectMountLevel = MountLevelMaster
-	if got := ResolveMountLevel(cfg); got != MountLevelMaster {
-		t.Fatalf("每猫显式档位最优先，实际 %d", got)
+	if got := ResolveMountLevel(cfg); got != MountLevelNormal {
+		t.Fatalf("每猫显式档不再压制模式档（应=普通 1），实际 %d", got)
 	}
 	bad := def
 	bad.ModeID = "33333333-3333-3333-3333-333333333333"
