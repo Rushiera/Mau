@@ -27,6 +27,7 @@ beforeEach(() => {
     window.ctxMode = 'list';
     // 运行模式下拉状态——每个用例重置（api-role 载荷才是真源，用例内按需设）
     window.apiRoleState = { active: false, modeId: '', override: '', modes: [] };
+    window.apiRoleProfiles = [];
     if (typeof window.apiModePopClose === 'function') {
         window.apiModePopClose();
     }
@@ -210,12 +211,12 @@ describe('前文弹层——失败可见', () => {
 
 // ── ⑤ 运行模式标签（apirole.js —— 标签精简 + 右键两栏小窗） ───────────────────────────
 describe('运行模式标签（apirole.js）', () => {
-    const MODE_DEFAULT = { modeId: 'm-default', endpointName: 'Rushiera', model: 'high', thinking: 'max', label: 'Rushiera：high：max', isDefault: true, isBackup: false };
-    const MODE_BACKUP = { modeId: 'm-backup', endpointName: 'Rushiera', model: 'low', thinking: 'high', label: 'Rushiera：low：high', isDefault: false, isBackup: true };
-    const MODE_EXTRA = { modeId: 'm-extra', endpointName: 'Rushiera', model: 'mid', thinking: 'high', label: 'Rushiera：mid：high', isDefault: false, isBackup: false };
+    const MODE_DEFAULT = { modeId: 'm-default', endpointName: 'Rushiera', model: 'high', thinking: 'max', mountLevel: 0, baseMountId: '', label: 'Rushiera：high：max', isDefault: true, isBackup: false };
+    const MODE_BACKUP = { modeId: 'm-backup', endpointName: 'Rushiera', model: 'low', thinking: 'high', mountLevel: 0, baseMountId: '', label: 'Rushiera：low：high', isDefault: false, isBackup: true };
+    const MODE_EXTRA = { modeId: 'm-extra', endpointName: 'Rushiera', model: 'mid', thinking: 'high', mountLevel: 0, baseMountId: '', label: 'Rushiera：mid：high', isDefault: false, isBackup: false };
     const ROLE_PAYLOAD = {
         role: '主要', active: true, modeId: MODE_DEFAULT.modeId, modeLabel: MODE_DEFAULT.label,
-        endpointName: 'Rushiera', model: 'high', thinking: 'max', override: '',
+        endpointName: 'Rushiera', model: 'high', thinking: 'max', mountLevel: 0, baseMountId: '', override: '',
         catModeId: '', independent: false,
         catModel: '', catThinking: '', modes: [MODE_DEFAULT, MODE_BACKUP],
         endpoints: [{ endpointName: 'Rushiera', models: ['high', 'mid', 'low'] }]
@@ -394,6 +395,8 @@ describe('运行模式标签（apirole.js）', () => {
         expect(document.getElementById('apiPopDefEndpoint')).not.toBeNull();
         expect(document.getElementById('apiPopDefModel')).not.toBeNull();
         expect(document.getElementById('apiPopDefThinking')).not.toBeNull();
+        expect(document.getElementById('apiPopDefMountLevel')).not.toBeNull();
+        expect(document.getElementById('apiPopDefBaseMount')).not.toBeNull();
         document.getElementById('apiPopDefModel').value = 'low';
         document.getElementById('apiPopDefThinking').value = 'low';
         const saveBtn = Array.from(row.querySelectorAll('button')).find((b) => b.textContent === '保存模式');
@@ -401,7 +404,37 @@ describe('运行模式标签（apirole.js）', () => {
         await flushMicro();
         const posts = calls.filter((c) => c.opt && c.opt.method === 'POST' && String(c.url).indexOf('/api/v1/llm-modes/edit') >= 0);
         expect(posts.length).toBe(1);
-        expect(JSON.parse(posts[0].opt.body)).toEqual({ modeId: MODE_DEFAULT.modeId, endpointName: 'Rushiera', model: 'low', thinking: 'low' });
+        expect(JSON.parse(posts[0].opt.body)).toEqual({ modeId: MODE_DEFAULT.modeId, endpointName: 'Rushiera', model: 'low', thinking: 'low', mountLevel: 0, baseMountId: '' });
+        window.apiModePopClose();
+    });
+
+    it('上栏 L3挂载 / 基础挂载 change 即提交——POST /api/v1/llm-modes/edit（模式级）', async () => {
+        const calls = mockEndpoints({
+            '/api/v1/api-role': Object.assign({}, ROLE_PAYLOAD),
+            '/api/v1/inject-profiles': { ok: true, items: [{ id: 'mau-default', name: 'Mau默认', builtin: true }, { id: 'p-2', name: '写作方案' }] },
+            '/api/v1/llm-modes/edit': { ok: true }
+        });
+        window.apiRoleRefresh();
+        await flushMicro();
+        document.getElementById('chatApiRole').dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
+        await flushMicro();
+        await flushMicro();
+        const mountSel = document.getElementById('apiPopMountLevel');
+        expect(mountSel).not.toBeNull();
+        expect(Array.from(mountSel.options).map((o) => o.value)).toEqual(['0', '1', '2', '3']);
+        expect(Array.from(mountSel.options).map((o) => o.textContent)).toEqual(['无：不携带', '普通：仅readme', '专家：L3主目录', '精通：L3全目录+skill']);
+        const baseSel = document.getElementById('apiPopBaseMount');
+        expect(baseSel).not.toBeNull();
+        expect(Array.from(baseSel.options).map((o) => o.value)).toEqual(['', 'mau-default', 'p-2']);
+        mountSel.value = '2';
+        mountSel.dispatchEvent(new Event('change'));
+        await flushMicro();
+        const edits = calls.filter((c) => c.opt && c.opt.method === 'POST' && String(c.url).indexOf('/api/v1/llm-modes/edit') >= 0);
+        expect(edits.length).toBe(1);
+        expect(JSON.parse(edits[0].opt.body)).toEqual({
+            modeId: MODE_DEFAULT.modeId, endpointName: 'Rushiera', model: 'high', thinking: 'max',
+            mountLevel: 2, baseMountId: ''
+        });
         window.apiModePopClose();
     });
 

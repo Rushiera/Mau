@@ -196,6 +196,8 @@ func RegisterChatPageRoutes(mux *http.ServeMux, d *Deps) {
 	// 运行模式下栏快速设默认 / 备用（右键小窗全量运行模式列表——设默认 / 设备用 / 取消备用）
 	mux.HandleFunc("POST /api/v1/llm-modes/default", d.handleLlmModesDefault)
 	mux.HandleFunc("POST /api/v1/llm-modes/backup", d.handleLlmModesBackup)
+	// 前文方案池（会话页运行模式小窗「基础挂载」下拉数据源——只读）
+	mux.HandleFunc("GET /api/v1/inject-profiles", d.handleInjectProfilesGet)
 }
 
 // writeJSON 写 JSON 响应——关闭 HTML 转义（中文直出）、去尾换行（同 C# JsonUtil.Serialize 紧凑形态）。

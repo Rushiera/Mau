@@ -5,22 +5,96 @@
 // 交互：左键点击 = 默认运行模式 ⇄ 备用运行模式（会话级角色，兼清本猫独立设置）；右键 = 两栏小窗：
 //       上栏 当前使用的运行模式（跟随 / 独立 徽标 · 运行模式 / 模型 / 思考 本猫调整）；
 //       下栏 全部运行模式（一键设默认 / 设备用 / 取消备用 · 本猫用此方案 · 行内编辑）。
-// 数据源：GET  /api/v1/api-role → {role, active, modeId, modeLabel, endpointName, model, thinking, override,
-//         catModeId, independent, catModel, catThinking, modes:[…], endpoints:[{endpointName, models}]}
+// 数据源：GET  /api/v1/api-role → {role, active, modeId, modeLabel, endpointName, model, thinking, mountLevel,
+//         baseMountId, override, catModeId, independent, catModel, catThinking,
+//         modes:[…{modeId, endpointName, model, thinking, mountLevel, baseMountId, label, isDefault, isBackup}],
+//         endpoints:[{endpointName, models}]} · GET /api/v1/inject-profiles（基础挂载下拉：前文方案池）
 // 写面：  POST /api/v1/api-role/toggle（默认 ⇄ 备用）· POST /api/v1/api-mode {modeId}（会话级选定；空串 = 清除）
 //         · POST /api/v1/api-mode/cat {modeId, model, thinking}（本猫独立：modeId 非空 = 选定该方案；
 //           三字段全空 = 清除回到跟随）
 //         · POST /api/v1/llm-modes/default {modeId} · POST /api/v1/llm-modes/backup {modeId}（空 = 取消备用）
-//         · POST /api/v1/llm-modes/edit {modeId, endpointName, model, thinking}（行内编辑）
+//         · POST /api/v1/llm-modes/edit {modeId, endpointName, model, thinking, mountLevel, baseMountId}
+//           （行内编辑 · 上栏 L3挂载 / 基础挂载 change 即提交——模式级）
 // 失败面：读取失败回落占位并出声（不静默显示假值）；写入失败出声（不静默翻转）。
 // ═══════════════════════════════════════════
 
 /// 最近一次读取的运行模式状态（下拉数据源 + 当前选中判据）
 var apiRoleState = {
     active: false, modeId: '', modeLabel: '', endpointName: '', model: '', thinking: '',
+    mountLevel: 0, baseMountId: '',
     override: '', catModeId: '', independent: false, catModel: '', catThinking: '',
     role: '主要', modes: [], endpoints: []
 };
+
+/// 前文方案池（运行模式「基础挂载」下拉数据源——GET /api/v1/inject-profiles）
+var apiRoleProfiles = [];
+var apiRoleProfilesLoaded = false;
+
+/// 读前文方案池——成功填 apiRoleProfiles；失败出声（保留空表，不清旧值）
+function apiRoleProfilesRefresh() {
+    return fetch('/api/v1/inject-profiles')
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            apiRoleProfiles = (d && Array.isArray(d.items)) ? d.items : [];
+            apiRoleProfilesLoaded = true;
+        })
+        .catch(function (e) {
+            apiRoleProfilesLoaded = true;
+            if (typeof warn === 'function') { warn('前文方案池读取失败', e); }
+        });
+}
+
+/// L3挂载档位文案（与配置页四档名同口径）
+function apiRoleMountLabel(level) {
+    if (level === 0) { return '无：不携带'; }
+    if (level === 1) { return '普通：仅readme'; }
+    if (level === 2) { return '专家：L3主目录'; }
+    return '精通：L3全目录+skill';
+}
+
+/// L3挂载下拉——0 无：不携带 / 1 普通：仅readme / 2 专家：L3主目录 / 3 精通：L3全目录+skill
+function apiRoleMountLevelControl(current) {
+    var sel = document.createElement('select');
+    sel.className = 'apirole-pop-input';
+    var values = [0, 1, 2, 3];
+    for (var i = 0; i < values.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = String(values[i]);
+        opt.textContent = apiRoleMountLabel(values[i]);
+        if (Number(current || 0) === values[i]) { opt.selected = true; }
+        sel.appendChild(opt);
+    }
+    return sel;
+}
+
+/// 基础挂载下拉——首项空（未设——用猫自身前文）+ 前文方案池（Mau默认 等）
+function apiRoleBaseMountControl(current) {
+    var value = (typeof current === 'string') ? current : '';
+    var sel = document.createElement('select');
+    sel.className = 'apirole-pop-input';
+    var noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '（未设——用猫自身前文）';
+    if (value === '') { noneOpt.selected = true; }
+    sel.appendChild(noneOpt);
+    var matched = (value === '');
+    for (var i = 0; i < apiRoleProfiles.length; i++) {
+        var p = apiRoleProfiles[i];
+        var opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name || p.id;
+        if (p.id === value) { opt.selected = true; matched = true; }
+        sel.appendChild(opt);
+    }
+    if (!matched) {
+        var extra = document.createElement('option');
+        extra.value = value;
+        extra.textContent = value + '（不在方案池）';
+        extra.selected = true;
+        sel.appendChild(extra);
+    }
+    return sel;
+}
 
 /// 标签文本——只显模式本体（端点：模型：思考）；未命中运行模式回落空串（调用方给占位）
 function apiRoleText(d) {
@@ -59,6 +133,8 @@ function apiRoleRefresh() {
                 endpointName: (d && typeof d.endpointName === 'string') ? d.endpointName : '',
                 model: (d && typeof d.model === 'string') ? d.model : '',
                 thinking: (d && typeof d.thinking === 'string') ? d.thinking : '',
+                mountLevel: (d && typeof d.mountLevel === 'number') ? d.mountLevel : 0,
+                baseMountId: (d && typeof d.baseMountId === 'string') ? d.baseMountId : '',
                 override: (d && typeof d.override === 'string') ? d.override : '',
                 catModeId: (d && typeof d.catModeId === 'string') ? d.catModeId : '',
                 independent: !!(d && d.independent),
@@ -286,6 +362,51 @@ function apiModeCatApply() {
         });
 }
 
+/// 上栏 L3挂载 / 基础挂载 change 即提交——模式级字段（POST /api/v1/llm-modes/edit，全字段整行送）
+// 取 apiRoleState.modes 里当前生效模式的原值（端点 / 模型 / 思考——不经本猫调整覆盖）。
+function apiModeActiveMountApply() {
+    var msgEl = document.getElementById('apiPopMsg');
+    var m = null;
+    for (var i = 0; i < apiRoleState.modes.length; i++) {
+        if (apiRoleState.modes[i] && apiRoleState.modes[i].modeId === apiRoleState.modeId) {
+            m = apiRoleState.modes[i];
+            break;
+        }
+    }
+    if (!m) {
+        if (msgEl) { msgEl.textContent = '无生效运行模式（配置页 → 运行模式 添加）'; }
+        return;
+    }
+    var mountEl = document.getElementById('apiPopMountLevel');
+    var baseEl = document.getElementById('apiPopBaseMount');
+    var payload = {
+        modeId: m.modeId,
+        endpointName: m.endpointName || '',
+        model: m.model || '',
+        thinking: m.thinking || 'high',
+        mountLevel: mountEl ? (parseInt(mountEl.value, 10) || 0) : (m.mountLevel || 0),
+        baseMountId: baseEl ? baseEl.value : (m.baseMountId || '')
+    };
+    fetch('/api/v1/llm-modes/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+            if (res && res.ok === false) {
+                if (msgEl) { msgEl.textContent = '保存失败: ' + (res.error || ''); }
+                if (typeof warn === 'function') { warn('模式挂载保存失败', res.error || ''); }
+                return;
+            }
+            return apiRoleRefresh();
+        })
+        .catch(function (e) {
+            if (msgEl) { msgEl.textContent = '请求失败: ' + e.message; }
+            if (typeof warn === 'function') { warn('模式挂载保存失败', e); }
+        });
+}
+
 /// 一键设默认模式——POST /api/v1/llm-modes/default
 function apiModeSetDefault(modeId) {
     return fetch('/api/v1/llm-modes/default', {
@@ -333,11 +454,15 @@ function apiModeDefaultSave(modeId) {
     if (!endEl || !modelEl || !thinkEl) {
         return;
     }
+    var mountEl = document.getElementById('apiPopDefMountLevel');
+    var baseEl = document.getElementById('apiPopDefBaseMount');
     var payload = {
         modeId: modeId,
         endpointName: endEl.value.trim(),
         model: modelEl.value.trim(),
-        thinking: thinkEl.value
+        thinking: thinkEl.value,
+        mountLevel: mountEl ? (parseInt(mountEl.value, 10) || 0) : 0,
+        baseMountId: baseEl ? baseEl.value : ''
     };
     fetch('/api/v1/llm-modes/edit', {
         method: 'POST',
@@ -494,6 +619,14 @@ function apiModeRowEdit(row, mode) {
     thinkCtl.id = 'apiPopDefThinking';
     box.appendChild(apiModePopRow('思考', thinkCtl));
 
+    var mountCtl = apiRoleMountLevelControl(mode.mountLevel || 0);
+    mountCtl.id = 'apiPopDefMountLevel';
+    box.appendChild(apiModePopRow('L3挂载', mountCtl));
+
+    var baseCtl = apiRoleBaseMountControl(mode.baseMountId || '');
+    baseCtl.id = 'apiPopDefBaseMount';
+    box.appendChild(apiModePopRow('基础挂载', baseCtl));
+
     // 端点别名切换 → 模型下拉候选随端点绑定模型重建
     endSel.addEventListener('change', function () {
         var wrap = document.getElementById('apiPopDefModel');
@@ -587,6 +720,18 @@ function apiModePopShow() {
     thinkCtl.addEventListener('change', apiModeCatApply);
     sec1.appendChild(apiModePopRow('思考', thinkCtl));
 
+    var mountCtl = apiRoleMountLevelControl(apiRoleState.mountLevel || 0);
+    mountCtl.id = 'apiPopMountLevel';
+    mountCtl.title = 'L3挂载（模式级——改的是该运行模式自身）';
+    mountCtl.addEventListener('change', apiModeActiveMountApply);
+    sec1.appendChild(apiModePopRow('L3挂载', mountCtl));
+
+    var baseCtl = apiRoleBaseMountControl(apiRoleState.baseMountId || '');
+    baseCtl.id = 'apiPopBaseMount';
+    baseCtl.title = '基础挂载（前文方案 · 模式级——改的是该运行模式自身）';
+    baseCtl.addEventListener('change', apiModeActiveMountApply);
+    sec1.appendChild(apiModePopRow('基础挂载', baseCtl));
+
     var actions1 = document.createElement('div');
     actions1.className = 'apirole-pop-actions';
     var msg1 = document.createElement('span');
@@ -637,6 +782,11 @@ function apiRoleBind() {
         }
         apiModePopShow();
         apiRoleRefresh();
+        // 前文方案池（基础挂载下拉数据源）——读完重绘（先开窗再补选项，不等网络）
+        apiRoleProfilesRefresh().then(function () {
+            var p = document.getElementById('apiModePop');
+            if (p && p.style.display === 'flex') { apiModePopShow(); }
+        });
     });
     document.addEventListener('click', function (e) {
         var panel = document.getElementById('apiModePop');
