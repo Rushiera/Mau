@@ -202,6 +202,30 @@ func modeBaseMountIdFor(cfg *CatCfg) string {
 // 非空 = 方案池身份（"mau-default" = 内置 Mau默认 / 自建方案 id）——注入面按该方案启用集替换基础前文。
 func ResolveBaseMountId(cfg *CatCfg) string { return modeBaseMountIdFor(cfg) }
 
+// ResolveMountLevelForMode 以「已解析的生效运行模式」算 L3 挂载档位——
+// 生效模式（会话级选定 → 本猫独立选定 → 备用角色 → 默认）由调用方经 admin.ResolveActiveMode 解析后传入；
+// 每猫显式 projectMountLevel 非 0 仍优先；active=nil 回落 ResolveMountLevel(cfg)（旧行为）。
+func ResolveMountLevelForMode(cfg *CatCfg, active *LlmModeConfig) int {
+	if cfg != nil && cfg.ProjectMountLevel != 0 {
+		return NormalizeMountLevel(cfg.ProjectMountLevel)
+	}
+	if active != nil {
+		return active.MountLevel
+	}
+	return ResolveMountLevel(cfg)
+}
+
+// ResolveBaseMountIdForMode 以「已解析的生效运行模式」取基础挂载方案 id（"" = 未设）。
+//
+// 与 ResolveBaseMountId(cfg) 的差别：后者只认 cat.cfg 里的本猫独立选定 / 默认模式，
+// 看不到会话级选定与会话端点角色（备用）——注入面要用前者。
+func ResolveBaseMountIdForMode(active *LlmModeConfig) string {
+	if active == nil {
+		return ""
+	}
+	return strings.TrimSpace(active.BaseMountId)
+}
+
 // SaveCatCfg 原子写每猫配置——紧凑单行 JSON（中文直出，与 C# JsonUtil.Serialize 同字节形态）。
 func SaveCatCfg(path string, cfg *CatCfg) error {
 	body, err := marshalCompact(cfg)

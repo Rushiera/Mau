@@ -64,6 +64,9 @@ type commandRouter struct {
 	Registry *toolpool.Registry
 	// Pool 工具池（注入报告工具组映射——OwnerFlow 数据源）
 	Pool *toolpool.Pool
+	// ModeStore 运行模式池（注入面按生效运行模式解析基础挂载 / L3挂载——与 api-role 同一 admin.ResolveActiveMode；
+	// nil = 只按 cat.cfg 解析（旧行为））
+	ModeStore *config.LlmModeStore
 	// Session 默认会话（majordomo——`Chat ` 投递目标）
 	Session *session.Session
 	// CatID 默认猫 key
@@ -283,7 +286,7 @@ func (r *commandRouter) sessionNewFor(catID string, sess *session.Session, first
 	}
 	cfg := r.loadCfgFor(catID)
 	specs := r.rebuildSpecsFor(catID, sess, cfg)
-	prompt, report, count := r.buildInjectSurface(cfg, specs)
+	prompt, report, count := r.buildInjectSurface(cfg, sess, specs)
 	summary := sess.Rebuild(session.SessionNewOptions{
 		DisplayName:      cfg.DisplayName,
 		ToolSpecs:        specs,
@@ -456,7 +459,9 @@ func (r *commandRouter) rebuildSpecsFor(catID string, sess *session.Session, cfg
 //
 // baseRole 三路：cat-default.cfg baseRole → 内置 FallbackBaseRole；persona / injectList 取 cat.cfg。
 // 注入清单按生效运行模式重算：基础挂载（前文方案）替换基础段 + L3挂载档位重算挂载段。
-func (r *commandRouter) buildInjectSurface(cfg *config.CatCfg, specs []session.ToolSpec) (prompt, report string, count int) {
+// 🔴 生效运行模式与 api-role / 请求面同一解析（admin.ResolveActiveMode：会话级选定 → 本猫独立选定 →
+// 备用角色 → 默认）——点「切备用」后新会话按备用模式的 基础挂载 / L3挂载 注入（否则仍按默认模式）。
+func (r *commandRouter) buildInjectSurface(cfg *config.CatCfg, sess *session.Session, specs []session.ToolSpec) (prompt, report string, count int) {
 	svc := &fs.Service{Roots: fsRoots(r.Workspace)}
 	resolve := func(spec string) (string, error) { return svc.Resolve(spec, false) }
 	readText := func(abs string) (string, error) { return svc.ReadTextAuto(abs) }
@@ -465,13 +470,23 @@ func (r *commandRouter) buildInjectSurface(cfg *config.CatCfg, specs []session.T
 	if tpl, err := config.LoadCatDefault(filepath.Join(r.DataRoot, "config", "cat-default.cfg")); err == nil && tpl != nil {
 		baseRole = strings.TrimSpace(tpl.BaseRole)
 	}
+	var activeMode *config.LlmModeConfig
+	if r.ModeStore != nil {
+		if mode, ok := admin.ResolveActiveMode(sess, r.ModeStore); ok {
+			activeMode = &mode
+		}
+	}
 	injectList := cfg.InjectList
-	if baseMountId := config.ResolveBaseMountId(cfg); baseMountId != "" {
+	baseMountId := config.ResolveBaseMountId(cfg)
+	if activeMode != nil {
+		baseMountId = config.ResolveBaseMountIdForMode(activeMode)
+	}
+	if baseMountId != "" {
 		if p, ok := config.FindInjectProfile(r.DataRoot, baseMountId); ok {
 			injectList = config.EnabledProfileInject(p)
 		}
 	}
-	level := config.ResolveMountLevel(cfg)
+	level := config.ResolveMountLevelForMode(cfg, activeMode)
 	listBuilder := &admin.Deps{DataRoot: r.DataRoot, Workspace: r.Workspace}
 	injectList = listBuilder.BuildInjectListWithMount(injectList, cfg.ProjectMount, cfg.ProjectMount, level)
 	result := inject.BuildPrompt(resolve, readText, baseRole, cfg.Persona, injectList, logf)

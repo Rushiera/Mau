@@ -125,3 +125,25 @@ func TestResolveBaseMountId(t *testing.T) {
 		t.Fatalf("无模式池应返回空，实际 %q", got)
 	}
 }
+
+// TestResolveForMode 以「已解析的生效运行模式」算 L3挂载 / 基础挂载（会话角色 / 会话选定已由调用方解析）——
+// active 直接生效（含 0 档）；每猫显式 projectMountLevel 仍最优先；nil = 空。
+func TestResolveForMode(t *testing.T) {
+	active := &LlmModeConfig{MountLevel: MountLevelNormal, BaseMountId: "p-backup"}
+	if got := ResolveMountLevelForMode(&CatCfg{}, active); got != MountLevelNormal {
+		t.Fatalf("active 普通档应生效，实际 %d", got)
+	}
+	if got := ResolveMountLevelForMode(&CatCfg{ProjectMountLevel: MountLevelMaster}, active); got != MountLevelMaster {
+		t.Fatalf("每猫显式档位应优先于 active，实际 %d", got)
+	}
+	zero := &LlmModeConfig{MountLevel: 0}
+	if got := ResolveMountLevelForMode(&CatCfg{}, zero); got != 0 {
+		t.Fatalf("active 0 档（无：不携带）应生效，实际 %d", got)
+	}
+	if got := ResolveBaseMountIdForMode(active); got != "p-backup" {
+		t.Fatalf("active 基础挂载应为 p-backup，实际 %q", got)
+	}
+	if got := ResolveBaseMountIdForMode(nil); got != "" {
+		t.Fatalf("active 为 nil 应返回空，实际 %q", got)
+	}
+}

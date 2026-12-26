@@ -388,6 +388,7 @@ func main() {
 		Workspace:   workspace,
 		Registry:    toolsResult.Registry,
 		Pool:        toolsResult.Pool,
+		ModeStore:   modeStore,
 		Session:     wiring.Session,
 		CatID:       wiring.CatID,
 		DisplayName: wiring.DisplayName,
