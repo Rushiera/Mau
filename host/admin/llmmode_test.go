@@ -218,3 +218,46 @@ func TestRegisterChatPageRoutesLlmModes(t *testing.T) {
 		}
 	}
 }
+
+// TestLlmModesMountLevel mount.level 打包进运行模式——新增 / 编辑 / 越界校验。
+func TestLlmModesMountLevel(t *testing.T) {
+	deps, _ := newModeTestDeps(t)
+	listLlmModes(t, deps) // 触发默认模式生成
+
+	rec := do(t, deps, http.MethodPost, "/api/v1/llm-modes", `{"endpointName":"Rushiera","model":"high","thinking":"max","mountLevel":2}`)
+	var created struct {
+		OK     bool   `json:"ok"`
+		ModeID string `json:"modeId"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("回执解析失败：%v", err)
+	}
+	if !created.OK || created.ModeID == "" {
+		t.Fatalf("带 mountLevel 新建应成功：%s", rec.Body.String())
+	}
+	items := listLlmModes(t, deps)
+	var got llmModeItem
+	for _, item := range items {
+		if item.ModeID == created.ModeID {
+			got = item
+		}
+	}
+	if got.MountLevel != 2 {
+		t.Fatalf("mountLevel 应落盘为 2，实际 %d", got.MountLevel)
+	}
+	edit := do(t, deps, http.MethodPost, "/api/v1/llm-modes/edit", `{"modeId":"`+created.ModeID+`","endpointName":"Rushiera","model":"high","thinking":"max","mountLevel":3}`)
+	if !strings.Contains(edit.Body.String(), `"ok":true`) {
+		t.Fatalf("编辑 mountLevel 应成功：%s", edit.Body.String())
+	}
+	items = listLlmModes(t, deps)
+	for _, item := range items {
+		if item.ModeID == created.ModeID && item.MountLevel != 3 {
+			t.Fatalf("编辑后 mountLevel 应为 3，实际 %d", item.MountLevel)
+		}
+	}
+	bad := do(t, deps, http.MethodPost, "/api/v1/llm-modes", `{"endpointName":"Rushiera","model":"high","thinking":"max","mountLevel":4}`)
+	if strings.Contains(bad.Body.String(), `"ok":true`) {
+		t.Fatalf("mountLevel 越界应被拒：%s", bad.Body.String())
+	}
+}

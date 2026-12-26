@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // CatCfg 是每猫配置（sessions/<id>/cat.cfg）。
@@ -132,17 +133,49 @@ func MountLevelFromExpert(expert bool) int {
 	return MountLevelNormal
 }
 
-// ResolveMountLevel 解析猫的生效档位——projectMountLevel 非 0 优先，否则全局 mount.level，
+// activeModeStore 生效运行模式池引用（装配期由 SetActiveModeStore 注入）——
+// 供 ResolveMountLevel 读「运行模式挂载档位」（mount.level 打包进运行模式）。nil = 未装配。
+var activeModeStore atomic.Pointer[LlmModeStore]
+
+// SetActiveModeStore 注入生效运行模式池（main 装配期一次；nil = 清除）。
+func SetActiveModeStore(s *LlmModeStore) { activeModeStore.Store(s) }
+
+// modeMountLevelFor 解析某猫生效运行模式的挂载档位——本猫独立选定（cat.cfg runModeAdjust.modeId）
+// 的模式优先，否则默认模式；0 = 模式未指定档位（回落旧链路）。
+func modeMountLevelFor(cfg *CatCfg) int {
+	s := activeModeStore.Load()
+	if s == nil {
+		return 0
+	}
+	if cfg != nil && cfg.RunModeAdjust != nil && cfg.RunModeAdjust.ModeID != "" {
+		if picked, ok := s.TryGet(cfg.RunModeAdjust.ModeID); ok &&
+			picked.MountLevel >= MountLevelNormal && picked.MountLevel <= MountLevelMaster {
+			return picked.MountLevel
+		}
+	}
+	if def, ok := s.ResolveDefault(); ok &&
+		def.MountLevel >= MountLevelNormal && def.MountLevel <= MountLevelMaster {
+		return def.MountLevel
+	}
+	return 0
+}
+
+// ResolveMountLevel 解析猫的生效档位——projectMountLevel 非 0 优先，否则生效运行模式的挂载档位
+// （mount.level 已打包进运行模式：本猫独立选定模式 → 默认模式），再否则旧全局 mount.level，
 // 再否则从兼容位 projectMountExpert 推导。
 // 读面单点：挂载清单、注入报告、自报头、前端按钮态全部经本函数，禁第二份推导。
 //
-// 优先级：① 每猫显式档位（用户在猫配置弹层手动选）→ ② 全局 mount.level（配置页「挂载设置」下拉）
-// → ③ 每猫 projectMountExpert 兼容位（旧 cat.cfg）→ ④ 硬默认专家。
+// 优先级：① 每猫显式档位（用户在猫配置弹层手动选）→ ② 生效运行模式的 mountLevel
+// （本猫独立选定模式 → 默认模式；0 未指定则跳过）→ ③ 旧全局 mount.level（配置页已隐藏，兼容留）
+// → ④ 每猫 projectMountExpert 兼容位（旧 cat.cfg）→ ⑤ 硬默认专家。
 // 全局档位排在兼容位之前：这样「设置全局普通」能覆盖存量猫的 expert=true 缺省位；
 // 而手动选过档位的猫（projectMountLevel 非 0）不受全局设置影响。
 func ResolveMountLevel(cfg *CatCfg) int {
 	if cfg != nil && cfg.ProjectMountLevel != 0 {
 		return NormalizeMountLevel(cfg.ProjectMountLevel)
+	}
+	if modeLevel := modeMountLevelFor(cfg); modeLevel != 0 {
+		return modeLevel
 	}
 	if global := DefaultMountLevel(); global != 0 {
 		return NormalizeMountLevel(global)

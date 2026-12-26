@@ -116,6 +116,8 @@ type Entry struct {
 	Max string
 	// Values 枚举值域（string 类，下发前端渲染下拉）
 	Values []string
+	// Hidden 隐藏标志（schema hidden=true——配置页「立即生效」表不展示该项）
+	Hidden bool
 }
 
 // UndeclaredDesc 是未声明键的固定描述文案。
@@ -164,6 +166,7 @@ func (s *Store) Resolve(schema *Schema, key string) Entry {
 		entry.Min = item.Min
 		entry.Max = item.Max
 		entry.Values = item.Values
+		entry.Hidden = item.Hidden
 		if entry.Source == "" {
 			entry.Value = item.Default
 			entry.Source = "default"

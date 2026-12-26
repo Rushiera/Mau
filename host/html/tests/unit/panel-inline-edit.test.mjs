@@ -94,6 +94,7 @@ const MODE_ROW = {
   endpointName: '主端点',
   model: 'high',
   thinking: 'max',
+  mountLevel: 0,
   label: '主端点：high：max',
   isDefault: true,
   isBackup: false
@@ -102,16 +103,17 @@ const MODE_ROW = {
 test('运行模式——默认/备用列：默认行紫星 + 已是默认；非默认行灰星 + 设为默认 + 取消备用', () => {
   window.renderModes([MODE_ROW]);
   const tr = document.querySelector('#modesTable tbody tr');
-  expect(tr.children.length).toBe(6);
+  expect(tr.children.length).toBe(7);
   const tdOn = tr.children[0];
   expect(tdOn.querySelector('span').className).toBe('api-star-on');
   expect(tdOn.querySelector('span').textContent).toBe('★');
   expect(tdOn.textContent).toContain('已是默认');
   expect(tdOn.querySelector('button')).toBeNull();
-  expect(tr.children[1].querySelector('input').value).toBe('主端点');
+  expect(tr.children[1].querySelector('select').value).toBe('主端点');
   expect(tr.children[2].querySelector('input').value).toBe('high');
   expect(tr.children[3].querySelector('select').value).toBe('max');
-  expect(tr.children[4].textContent).toBe('主端点：high：max');
+  expect(tr.children[4].querySelector('select').value).toBe('0');
+  expect(tr.children[5].textContent).toBe('主端点：high：max');
 
   window.renderModes([Object.assign({}, MODE_ROW, { isDefault: false, isBackup: true })]);
   const tdOff = document.querySelector('#modesTable tbody tr').children[0];
@@ -136,7 +138,8 @@ test('运行模式——行内编辑提交整行载荷 + 设为默认 / 设备�
     modeId: MODE_ROW.modeId,
     endpointName: '主端点',
     model: 'low-model',
-    thinking: 'max'
+    thinking: 'max',
+    mountLevel: 0
   });
 
   // 设为默认（非默认行首按钮）
@@ -165,7 +168,31 @@ test('运行模式——行内编辑提交整行载荷 + 设为默认 / 设备�
   await tick();
   const adds = callsTo('/api/v1/llm-modes');
   expect(adds.length).toBeGreaterThanOrEqual(1);
-  expect(adds[0].body).toEqual({ endpointName: '主端点', model: 'mid', thinking: 'low' });
+  expect(adds[0].body).toEqual({ endpointName: '主端点', model: 'mid', thinking: 'low', mountLevel: 0 });
+});
+
+test('运行模式——端点别名是下拉（选项=池端点）+ 挂载档位改动提交 mountLevel', async () => {
+  captureFetch();
+  window.renderApis([API_ROW]);
+  window.renderModes([MODE_ROW]);
+  const tr = document.querySelector('#modesTable tbody tr');
+  const endSel = tr.children[1].querySelector('select');
+  expect(endSel).not.toBeNull();
+  expect(Array.from(endSel.options).map((o) => o.value)).toEqual(['主端点']);
+  // 添加表单端点下拉：首项空（不选——复制默认模式）
+  const newEndSel = document.getElementById('modeNewEndpoint');
+  expect(Array.from(newEndSel.options).map((o) => o.value)).toEqual(['', '主端点']);
+  expect(newEndSel.options[0].textContent).toContain('复制默认模式');
+  newEndSel.value = '';
+  const mountSel = tr.children[4].querySelector('select');
+  expect(mountSel).not.toBeNull();
+  expect(mountSel.value).toBe('0');
+  mountSel.value = '2';
+  mountSel.dispatchEvent(new Event('change'));
+  await tick();
+  const edits = callsTo('/api/v1/llm-modes/edit');
+  expect(edits.length).toBe(1);
+  expect(edits[0].body.mountLevel).toBe(2);
 });
 
 test('运行模式——端点有测试绑定模型时模型列是下拉（快速选）；无绑定回落文本输入', () => {

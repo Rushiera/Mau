@@ -244,25 +244,29 @@ function apiModeFollow() {
         });
 }
 
-/// 本猫调整保存——对当前生效模式的 模型 / 思考 覆盖（落 cat.cfg，新会话保持）
-function apiModeCatSave() {
+/// 上栏 模型 / 思考 change 即提交——本猫调整（落 cat.cfg，新会话保持；改动立即应用，无保存按钮）
+// 跟随态下把值改回模式自身 = 无调整 → 不提交（保持跟随）；无生效模式时出声。
+function apiModeCatApply() {
+    var msgEl = document.getElementById('apiPopMsg');
     if (!apiRoleState.active || apiRoleState.modeId === '') {
-        var noMode = document.getElementById('apiPopMsg');
-        if (noMode) { noMode.textContent = '无生效运行模式（配置页 → 运行模式 添加）'; }
+        if (msgEl) { msgEl.textContent = '无生效运行模式（配置页 → 运行模式 添加）'; }
         return;
     }
     var modelEl = document.getElementById('apiPopModel');
     var thinkEl = document.getElementById('apiPopThinking');
-    var msgEl = document.getElementById('apiPopMsg');
-    var payload = {
-        modeId: apiRoleState.modeId,
-        model: modelEl ? modelEl.value.trim() : '',
-        thinking: thinkEl ? thinkEl.value : ''
-    };
-    if (payload.model === '' && payload.thinking === '') {
-        if (msgEl) { msgEl.textContent = '模型与思考都未填——用「清除本猫调整」'; }
-        return;
+    var model = modelEl ? String(modelEl.value).trim() : '';
+    var thinking = thinkEl ? thinkEl.value : '';
+    if (!apiRoleState.independent) {
+        var cur = null;
+        for (var i = 0; i < apiRoleState.modes.length; i++) {
+            var m = apiRoleState.modes[i];
+            if (m && m.modeId === apiRoleState.modeId) { cur = m; break; }
+        }
+        if (cur && model === (cur.model || '') && thinking === (cur.thinking || '')) {
+            return; // 未调整——保持跟随
+        }
     }
+    var payload = { modeId: apiRoleState.modeId, model: model, thinking: thinking };
     fetch('/api/v1/api-mode/cat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -576,33 +580,21 @@ function apiModePopShow() {
     var boundModels = apiRoleEndpointModels(apiRoleState.endpointName);
     var modelCtl = apiRoleModelControl(apiRoleState.model, boundModels);
     modelCtl.id = 'apiPopModel';
+    modelCtl.addEventListener('change', apiModeCatApply);
     sec1.appendChild(apiModePopRow('模型', modelCtl));
 
     var thinkCtl = apiModeThinkingControl(apiRoleState.thinking || 'high');
     thinkCtl.id = 'apiPopThinking';
+    thinkCtl.addEventListener('change', apiModeCatApply);
     sec1.appendChild(apiModePopRow('思考', thinkCtl));
 
     var actions1 = document.createElement('div');
     actions1.className = 'apirole-pop-actions';
-    var saveBtn = document.createElement('button');
-    saveBtn.className = 'apirole-pop-btn primary';
-    saveBtn.textContent = '保存本猫调整';
-    saveBtn.onclick = apiModeCatSave;
-    actions1.appendChild(saveBtn);
-    var clearBtn = document.createElement('button');
-    clearBtn.className = 'apirole-pop-btn';
-    clearBtn.textContent = '清除本猫调整';
-    clearBtn.onclick = apiModeFollow;
-    actions1.appendChild(clearBtn);
     var msg1 = document.createElement('span');
     msg1.id = 'apiPopMsg';
     msg1.className = 'apirole-pop-msg';
     actions1.appendChild(msg1);
     sec1.appendChild(actions1);
-    var hint1 = document.createElement('div');
-    hint1.className = 'apirole-pop-hint';
-    hint1.textContent = '本猫调整——仅本猫生效、新会话保持（落 cat.cfg）；点为独立可回到跟随（还原默认运行模式）';
-    sec1.appendChild(hint1);
     panel.appendChild(sec1);
 
     // ── 下栏：全部运行模式（一键 设默认 / 设备用 / 取消备用 / 本猫用此方案 / 行内编辑） ──

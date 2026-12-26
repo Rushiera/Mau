@@ -301,28 +301,31 @@ describe('运行模式标签（apirole.js）', () => {
         window.apiModePopClose();
     });
 
-    it('保存本猫调整——POST /api/v1/api-mode/cat（modeId + model + thinking）并重读', async () => {
+    it('上栏模型 change 即提交——POST /api/v1/api-mode/cat（无保存按钮 · 文案已删）', async () => {
         const calls = mockEndpoints({
             '/api/v1/api-role': Object.assign({}, ROLE_PAYLOAD),
-            '/api/v1/api-mode/cat': { ok: true, modeId: MODE_DEFAULT.modeId, model: 'mid', thinking: 'low' }
+            '/api/v1/api-mode/cat': { ok: true, modeId: MODE_DEFAULT.modeId, model: 'mid', thinking: 'max' }
         });
         window.apiRoleRefresh();
         await flushMicro();
         document.getElementById('chatApiRole').dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
         await flushMicro();
-        document.getElementById('apiPopModel').value = 'mid';
-        document.getElementById('apiPopThinking').value = 'low';
         const pop = document.getElementById('apiModePop');
-        const saveBtn = Array.from(pop.querySelectorAll('button')).find((b) => b.textContent === '保存本猫调整');
-        saveBtn.click();
+        // 三处字样已删（保存本猫调整 / 清除本猫调整 / 本猫调整 hint）
+        expect(pop.textContent).not.toContain('保存本猫调整');
+        expect(pop.textContent).not.toContain('清除本猫调整');
+        expect(pop.textContent).not.toContain('本猫调整——');
+        const modelSel = document.getElementById('apiPopModel');
+        modelSel.value = 'mid';
+        modelSel.dispatchEvent(new Event('change'));
         await flushMicro();
         const posts = calls.filter((c) => c.opt && c.opt.method === 'POST' && String(c.url).indexOf('/api/v1/api-mode/cat') >= 0);
         expect(posts.length).toBe(1);
-        expect(JSON.parse(posts[0].opt.body)).toEqual({ modeId: MODE_DEFAULT.modeId, model: 'mid', thinking: 'low' });
+        expect(JSON.parse(posts[0].opt.body)).toEqual({ modeId: MODE_DEFAULT.modeId, model: 'mid', thinking: 'max' });
         window.apiModePopClose();
     });
 
-    it('清除本猫调整——POST /api/v1/api-mode/cat 全空（回到跟随模式自身字段）', async () => {
+    it('上栏思考 change 即提交——POST /api/v1/api-mode/cat（模型取当前值）', async () => {
         const calls = mockEndpoints({
             '/api/v1/api-role': Object.assign({}, ROLE_PAYLOAD),
             '/api/v1/api-mode/cat': { ok: true }
@@ -331,13 +334,31 @@ describe('运行模式标签（apirole.js）', () => {
         await flushMicro();
         document.getElementById('chatApiRole').dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
         await flushMicro();
-        const pop = document.getElementById('apiModePop');
-        const clearBtn = Array.from(pop.querySelectorAll('button')).find((b) => b.textContent === '清除本猫调整');
-        clearBtn.click();
+        const thinkSel = document.getElementById('apiPopThinking');
+        thinkSel.value = 'low';
+        thinkSel.dispatchEvent(new Event('change'));
         await flushMicro();
         const posts = calls.filter((c) => c.opt && c.opt.method === 'POST' && String(c.url).indexOf('/api/v1/api-mode/cat') >= 0);
         expect(posts.length).toBe(1);
-        expect(JSON.parse(posts[0].opt.body)).toEqual({ modeId: '', model: '', thinking: '' });
+        expect(JSON.parse(posts[0].opt.body)).toEqual({ modeId: MODE_DEFAULT.modeId, model: 'high', thinking: 'low' });
+        window.apiModePopClose();
+    });
+
+    it('跟随态把值改回模式自身——不提交（保持跟随）', async () => {
+        const calls = mockEndpoints({
+            '/api/v1/api-role': Object.assign({}, ROLE_PAYLOAD),
+            '/api/v1/api-mode/cat': { ok: true }
+        });
+        window.apiRoleRefresh();
+        await flushMicro();
+        document.getElementById('chatApiRole').dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
+        await flushMicro();
+        const modelSel = document.getElementById('apiPopModel');
+        modelSel.value = 'high';
+        modelSel.dispatchEvent(new Event('change'));
+        await flushMicro();
+        const posts = calls.filter((c) => c.opt && c.opt.method === 'POST' && String(c.url).indexOf('/api/v1/api-mode/cat') >= 0);
+        expect(posts.length).toBe(0);
         window.apiModePopClose();
     });
 

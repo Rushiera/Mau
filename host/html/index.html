@@ -184,23 +184,28 @@
                         <div class="cfg-sec-head">
                             <span class="cfg-sec-mark">▾</span>
                             <span class="cfg-sec-title">运行模式</span>
-                            <span class="cfg-sec-desc">端点别名 + 模型 + 思考 的打包配置——默认 = 常规使用，备用 = 上游异常时会话临时切换（180 秒自动回默认）；会话页顶栏的运行模式标签即本表（右键小窗 = 本猫调整 + 默认模式快速配置）；模型可从端点测试绑定的模型下拉快速选</span>
+                            <span class="cfg-sec-desc">端点别名 + 模型 + 思考 + 挂载档位 的打包配置——默认 = 常规使用，备用 = 上游异常时会话临时切换（180 秒自动回默认）；会话页顶栏的运行模式标签即本表（右键小窗 = 本猫调整 + 默认模式快速配置）；模型可从端点测试绑定的模型下拉快速选；挂载 = mount.level 打包进运行模式（0 跟随每猫兼容位 / 1 普通 / 2 专家 / 3 精通）</span>
                         </div>
                         <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
                             <span id="modesMsg" style="color:var(--ch-ok);font-size:var(--ch-fs-tag)"></span>
                             <span style="flex:1"></span>
                             <button id="modesRefresh" style="background:var(--ch-bg-raised);border:1px solid var(--ch-line);color:var(--ch-fg-muted);padding:4px 10px;cursor:pointer;font-family:inherit;font-size:var(--ch-fs-tag)">刷新</button>
                         </div>
-                        <table class="box-table" id="modesTable"><thead><tr><th style="width:16%">默认/备用</th><th style="width:22%">自填API端点别名</th><th style="width:17%">模型</th><th style="width:10%">思考</th><th style="width:23%">模式（端点：模型：思考）</th><th style="width:8%">操作</th></tr></thead><tbody></tbody></table>
+                        <table class="box-table" id="modesTable"><thead><tr><th style="width:14%">默认/备用</th><th style="width:19%">自填API端点别名</th><th style="width:15%">模型</th><th style="width:9%">思考</th><th style="width:12%">挂载</th><th style="width:23%">模式（端点：模型：思考）</th><th style="width:8%">操作</th></tr></thead><tbody></tbody></table>
                         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
-                            <input id="modeNewEndpoint" list="modeEndpointList" placeholder="自填API端点别名" title="端点别名（与 LLM API 池的别名一致）——全空提交 = 复制默认模式" style="width:200px;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:5px 8px;font-family:inherit;font-size:var(--ch-fs-tag)">
+                            <select id="modeNewEndpoint" title="端点别名（LLM API 池下拉）——全空提交 = 复制默认模式" style="width:200px;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:5px 8px;font-family:inherit;font-size:var(--ch-fs-tag)"></select>
                             <input id="modeNewModel" list="modeModelList" placeholder="模型（绑定模型下拉可选）" title="模型——可从端点测试绑定的模型下拉快速选；全空提交 = 复制默认模式" style="width:150px;background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:5px 8px;font-family:inherit;font-size:var(--ch-fs-tag)">
-                            <datalist id="modeEndpointList"></datalist>
                             <datalist id="modeModelList"></datalist>
                             <select id="modeNewThinking" style="background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:5px 8px;font-family:inherit;font-size:var(--ch-fs-tag)">
                                 <option value="low">思考 low</option>
                                 <option value="high" selected>思考 high</option>
                                 <option value="max">思考 max</option>
+                            </select>
+                            <select id="modeNewMountLevel" title="挂载档位（mount.level 打包进运行模式——本猫无显式档位时按生效模式档位挂载）" style="background:var(--ch-bg-panel);border:1px solid var(--ch-line);color:var(--ch-fg);padding:5px 8px;font-family:inherit;font-size:var(--ch-fs-tag)">
+                                <option value="0">挂载 跟随</option>
+                                <option value="1">挂载 普通</option>
+                                <option value="2">挂载 专家</option>
+                                <option value="3">挂载 精通</option>
                             </select>
                             <button id="modeAddBtn" title="什么都不填直接点 = 添加一份与默认模式一模一样的配置" style="background:var(--ch-bg-accent);border:none;color:var(--ch-fg-inverse);padding:5px 12px;cursor:pointer;font-family:inherit;font-size:var(--ch-fs-tag)">添加模式</button>
                         </div>

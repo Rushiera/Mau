@@ -59,3 +59,13 @@ test('无 values 的键仍是文本框（不回归）', () => {
   expect(inp.value).toBe('131072');
 });
 
+test('hidden 项不展示——schema hidden=true 跳过渲染（llm.reasoning_effort / mount.level）', () => {
+  window.renderConfig([
+    { key: 'llm.reasoning_effort', value: 'max', hidden: true, desc: '已隐藏', source: 'file', declared: true, writable: true },
+    { key: 'llm.max_tokens', value: '1024', desc: '单次输出上限', source: 'file', declared: true, writable: true }
+  ]);
+  const rows = document.querySelectorAll('#configTable tbody tr:not(.cfg-keyrow)');
+  expect(rows.length).toBe(1);
+  expect(rows[0].textContent).toContain('llm.max_tokens');
+});
+

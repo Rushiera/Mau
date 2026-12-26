@@ -36,6 +36,8 @@ type SchemaItem struct {
 	EmptyDesc string `json:"empty_desc,omitempty"`
 	// Desc 描述
 	Desc string `json:"desc"`
+	// Hidden 隐藏标志（true = 配置页「立即生效」表不展示——项仍可经写面写、读面仍返回，只是不再做设置项展示）
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // Schema 是配置声明表——按声明序保存，另建键索引供 O(1) 查找。

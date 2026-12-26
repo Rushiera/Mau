@@ -24,6 +24,8 @@ type apiRoleModeItem struct {
 	Model string `json:"model"`
 	// Thinking 思考强度
 	Thinking string `json:"thinking"`
+	// MountLevel 挂载档位（0=跟随 / 1=普通 / 2=专家 / 3=精通）
+	MountLevel int `json:"mountLevel"`
 	// Label 模式计划文本（端点名称：模型：思考）
 	Label string `json:"label"`
 	// IsDefault 默认模式标记
@@ -56,6 +58,8 @@ type apiRolePayload struct {
 	Model string `json:"model"`
 	// Thinking 当前生效思考强度（已含本猫调整覆盖）
 	Thinking string `json:"thinking"`
+	// MountLevel 当前生效模式挂载档位（0=跟随 / 1=普通 / 2=专家 / 3=精通）
+	MountLevel int `json:"mountLevel"`
 	// Override 会话级选定模式（modeId；空 = 跟随默认 / 备用角色）
 	Override string `json:"override"`
 	// CatModeId 本猫独立选定的模式身份（cat.cfg runModeAdjust.ModeID；空 = 未独立）
@@ -151,6 +155,7 @@ func BuildAPIRoleJSON(sess *session.Session, modeStore *config.LlmModeStore, llm
 				EndpointName: mode.EndpointName,
 				Model:        mode.Model,
 				Thinking:     mode.Thinking,
+				MountLevel:   mode.MountLevel,
 				Label:        mode.Label(),
 				IsDefault:    mode.IsDefault,
 				IsBackup:     mode.IsBackup,
@@ -163,6 +168,7 @@ func BuildAPIRoleJSON(sess *session.Session, modeStore *config.LlmModeStore, llm
 			payload.EndpointName = active.EndpointName
 			payload.Model = active.Model
 			payload.Thinking = active.Thinking
+			payload.MountLevel = active.MountLevel
 			if sess != nil {
 				if adjustModeID, adjustModel, adjustThinking := sess.CatRunModeAdjust(); adjustModeID != "" && adjustModeID == active.ModeID {
 					payload.CatModel = adjustModel

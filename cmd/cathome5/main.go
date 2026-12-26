@@ -247,6 +247,8 @@ func main() {
 			}
 		}
 	}
+	// 运行模式挂载档位（mount.level 打包进运行模式）——装配期注入生效模式池引用
+	config.SetActiveModeStore(modeStore)
 	delays := session.NewDelayQueue(filepath.Join(dataRoot, "runtime", "delays.json"))
 	delays.Load()
 	wiring := wireCatSession(dataRoot, workspace, toolsResult, schema, store, llmStore, modeStore, delays, "majordomo")

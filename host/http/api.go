@@ -182,6 +182,7 @@ type configItem struct {
 	Desc      string   `json:"desc"`
 	EmptyDesc string   `json:"emptyDesc"`
 	Values    []string `json:"values,omitempty"`
+	Hidden    bool     `json:"hidden,omitempty"`
 }
 
 // configResponse 是 /api/v1/config 的响应体。
@@ -210,6 +211,7 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 				Desc:      entry.Desc,
 				EmptyDesc: entry.EmptyDesc,
 				Values:    entry.Values,
+				Hidden:    entry.Hidden,
 			})
 		}
 	}

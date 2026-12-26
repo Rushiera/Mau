@@ -23,6 +23,8 @@ type llmModeItem struct {
 	Model string `json:"model"`
 	// Thinking 思考强度（low / high / max）
 	Thinking string `json:"thinking"`
+	// MountLevel 挂载档位（0=跟随每猫兼容位 / 1=普通 / 2=专家 / 3=精通）
+	MountLevel int `json:"mountLevel"`
 	// Label 模式计划文本（端点名称：模型：思考）
 	Label string `json:"label"`
 	// IsDefault 默认模式标记
@@ -54,6 +56,7 @@ func modeItemOf(mode config.LlmModeConfig) llmModeItem {
 		EndpointName: mode.EndpointName,
 		Model:        mode.Model,
 		Thinking:     mode.Thinking,
+		MountLevel:   mode.MountLevel,
 		Label:        mode.Label(),
 		IsDefault:    mode.IsDefault,
 		IsBackup:     mode.IsBackup,
@@ -119,11 +122,18 @@ func (d *Deps) parseModeFields(fields map[string]json.RawMessage) (config.LlmMod
 			return config.LlmModeConfig{}, "端点名称不存在于 LLM API 池：" + endpointName
 		}
 	}
+	mountLevel := 0
+	if raw, present := fields["mountLevel"]; present && len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &mountLevel); err != nil || mountLevel < 0 || mountLevel > config.MountLevelMaster {
+			return config.LlmModeConfig{}, "mountLevel 非法（0 跟随 / 1 普通 / 2 专家 / 3 精通）"
+		}
+	}
 	return config.LlmModeConfig{
 		SchemaVersion: 1,
 		EndpointName:  endpointName,
 		Model:         model,
 		Thinking:      thinking,
+		MountLevel:    mountLevel,
 	}, ""
 }
 
@@ -154,6 +164,7 @@ func (d *Deps) handleLlmModesPost(w http.ResponseWriter, r *http.Request) {
 			EndpointName:  def.EndpointName,
 			Model:         def.Model,
 			Thinking:      def.Thinking,
+			MountLevel:    def.MountLevel,
 		}
 		if err := d.LlmModeStore.Save(cfg); err != nil {
 			writeErr(w, err.Error())

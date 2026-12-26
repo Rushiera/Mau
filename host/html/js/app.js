@@ -953,6 +953,14 @@ function cfgSegLabel(seg) {
 }
 function renderConfig(items) {
     configTableBody.textContent = '';
+    // schema hidden=true 项不展示（已打包进运行模式的 llm.reasoning_effort / mount.level）——
+    // 读面仍返回、写面仍可写，只是不再当设置项展示
+    var visibleItems = [];
+    for (var iH = 0; iH < items.length; iH++) {
+        if (items[iH] && items[iH].hidden) { continue; }
+        visibleItems.push(items[iH]);
+    }
+    items = visibleItems;
     // 分段聚组（2026-11-30）——后端 items 按 schema 声明序交错（llm→mount→llm→…），
     // 先按 key 首段稳定聚组（段内保序、段序 = 首次出现序），再渲染；否则同段标题会重复出现
     var segOrder = [];

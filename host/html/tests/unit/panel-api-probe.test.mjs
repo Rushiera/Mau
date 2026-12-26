@@ -208,3 +208,24 @@ test('接口级失败（非法 id）——不写缓存、按钮保持「测试�
   expect(document.getElementById('apiProbeMsg').textContent).toContain('apiConfigId 非法');
   expect(document.getElementById('apiProbeModal').style.display).not.toBe('flex');
 });
+
+test('测试报告——「设为运行模式」按钮：POST /api/v1/llm-modes（端点别名 + 模型 + 思考）', async () => {
+  captureFetch(REPORT);
+  window.apiProbeCache[API_ROW.apiConfigId] = REPORT;
+  window.apiProbeOpen = API_ROW;
+  window.renderApis([API_ROW]);
+  const btn = document.querySelector('#apisTable tbody tr').children[5].querySelector('button');
+  btn.onclick();
+  await tick();
+  const addBtn = document.getElementById('probeModeAddBtn');
+  expect(addBtn).not.toBeNull();
+  const modelSel = document.getElementById('probeModeModel');
+  expect(Array.from(modelSel.options).map((o) => o.value)).toEqual(['deepseek-v4-flash']);
+  const thinkSel = document.getElementById('probeModeThinking');
+  thinkSel.value = 'low';
+  addBtn.onclick();
+  await tick();
+  const posts = calls.filter((c) => c.url === '/api/v1/llm-modes' && c.body);
+  expect(posts.length).toBe(1);
+  expect(posts[0].body).toEqual({ endpointName: '主端点', model: 'deepseek-v4-flash', thinking: 'low' });
+});

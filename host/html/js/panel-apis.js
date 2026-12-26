@@ -59,17 +59,25 @@ function syncApiNamePlaceholder(items) {
     if (nameEl) { nameEl.placeholder = nextDefaultApiName(items); }
 }
 
-// 运行模式添加表单的 datalist——端点别名来自池；模型来自该端点测试绑定
+// 运行模式添加表单——端点别名下拉（选项 = LLM API 池端点）；模型 datalist 来自该端点测试绑定
 function syncModeDatalists() {
-    var endList = document.getElementById('modeEndpointList');
-    if (endList) {
-        endList.textContent = '';
+    var endSel = document.getElementById('modeNewEndpoint');
+    if (endSel) {
+        var prev = endSel.value;
+        endSel.textContent = '';
+        // 空选项 = 不选端点（配合空模型 = 全空提交 → 复制默认模式）
+        var emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '（不选——复制默认模式）';
+        endSel.appendChild(emptyOpt);
         var names = Object.keys(apiModelsByName);
         for (var i = 0; i < names.length; i++) {
-            var o = document.createElement('option');
-            o.value = names[i];
-            endList.appendChild(o);
+            var opt = document.createElement('option');
+            opt.value = names[i];
+            opt.textContent = names[i];
+            endSel.appendChild(opt);
         }
+        if (prev && names.indexOf(prev) >= 0) { endSel.value = prev; }
     }
     var modelList = document.getElementById('modeModelList');
     if (modelList) {
@@ -102,6 +110,39 @@ function buildModeModelField(current, bound) {
         opt.value = names[j];
         opt.textContent = names[j];
         if (names[j] === value) { opt.selected = true; }
+        sel.appendChild(opt);
+    }
+    return sel;
+}
+
+// 行内端点字段——LLM API 池端点下拉（当前值不在池内时并入，防丢现值）
+function buildModeEndpointField(current) {
+    var value = current || '';
+    var names = Object.keys(apiModelsByName);
+    if (value && names.indexOf(value) < 0) { names.push(value); }
+    var sel = document.createElement('select');
+    sel.className = 'input-mini';
+    sel.style.width = '100%';
+    for (var i = 0; i < names.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = names[i];
+        opt.textContent = names[i];
+        if (names[i] === value) { opt.selected = true; }
+        sel.appendChild(opt);
+    }
+    return sel;
+}
+
+// 行内挂载档位字段——mount.level 打包进运行模式（0 跟随 / 1 普通 / 2 专家 / 3 精通）
+function buildModeMountField(current) {
+    var sel = document.createElement('select');
+    sel.style.width = '100%';
+    var opts = [['0', '跟随'], ['1', '普通'], ['2', '专家'], ['3', '精通']];
+    for (var i = 0; i < opts.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = opts[i][0];
+        opt.textContent = opts[i][1];
+        if (String(current || 0) === opts[i][0]) { opt.selected = true; }
         sel.appendChild(opt);
     }
     return sel;
@@ -321,7 +362,8 @@ function renderModeRow(mode) {
     var orig = {
         endpointName: mode.endpointName || '',
         model: mode.model || '',
-        thinking: mode.thinking || 'high'
+        thinking: mode.thinking || 'high',
+        mountLevel: mode.mountLevel || 0
     };
 
     var tdDefault = document.createElement('td');
@@ -366,8 +408,8 @@ function renderModeRow(mode) {
 
     var tdEndpoint = document.createElement('td');
     tdEndpoint.style.color = 'var(--ch-identity)';
-    var inpEndpoint = cellInput(orig.endpointName, '自填API端点别名');
-    tdEndpoint.appendChild(inpEndpoint);
+    var selEndpoint = buildModeEndpointField(orig.endpointName);
+    tdEndpoint.appendChild(selEndpoint);
     tr.appendChild(tdEndpoint);
 
     var tdModel = document.createElement('td');
@@ -390,6 +432,11 @@ function renderModeRow(mode) {
     tdThinking.appendChild(selThinking);
     tr.appendChild(tdThinking);
 
+    var tdMount = document.createElement('td');
+    var selMount = buildModeMountField(orig.mountLevel);
+    tdMount.appendChild(selMount);
+    tr.appendChild(tdMount);
+
     var tdLabel = document.createElement('td');
     tdLabel.style.color = 'var(--ch-fg-weak)';
     tdLabel.style.fontSize = '11px';
@@ -399,17 +446,19 @@ function renderModeRow(mode) {
 
     var sendEdit = function (label) {
         submitModeEdit(mode, {
-            endpointName: inpEndpoint.value.trim(),
+            endpointName: selEndpoint.value.trim(),
             model: inpModel.value.trim(),
-            thinking: selThinking.value
+            thinking: selThinking.value,
+            mountLevel: parseInt(selMount.value, 10) || 0
         }, orig, label);
     };
-    wireInlineEdit(inpEndpoint, orig.endpointName, function () { sendEdit('端点名称'); });
+    wireInlineEdit(selEndpoint, orig.endpointName, function () { sendEdit('端点名称'); });
     wireInlineEdit(inpModel, orig.model, function () { sendEdit('模型'); });
     selThinking.addEventListener('change', function () {
         if (selThinking.value === orig.thinking) { return; }
         sendEdit('思考');
     });
+    wireInlineEdit(selMount, String(orig.mountLevel), function () { sendEdit('挂载档位'); });
 
     var tdOp = document.createElement('td');
     var delBtn = document.createElement('button');
@@ -437,7 +486,7 @@ function renderModeRow(mode) {
     modesTableBody.appendChild(tr);
 }
 
-// 行内提交——三字段整行送（后端按字段整体写入；默认 / 备用标记保留）
+// 行内提交——四字段整行送（后端按字段整体写入；默认 / 备用标记保留）
 function submitModeEdit(mode, next, orig, label) {
     if (!next.endpointName) { next.endpointName = orig.endpointName; }
     if (!next.model) { next.model = orig.model; }
@@ -450,7 +499,8 @@ function submitModeEdit(mode, next, orig, label) {
             modeId: mode.modeId,
             endpointName: next.endpointName,
             model: next.model,
-            thinking: next.thinking
+            thinking: next.thinking,
+            mountLevel: (typeof next.mountLevel === 'number') ? next.mountLevel : (orig.mountLevel || 0)
         })
     })
         .then(function (r) { return r.json(); })
@@ -463,12 +513,13 @@ function submitModeEdit(mode, next, orig, label) {
         });
 }
 
-// 添加运行模式——底部表单（端点名称 + 模型 + 思考）
+// 添加运行模式——底部表单（端点下拉 + 模型 + 思考 + 挂载档位）
 function modeSubmit() {
     var payload = {
         endpointName: document.getElementById('modeNewEndpoint').value.trim(),
         model: document.getElementById('modeNewModel').value.trim(),
-        thinking: document.getElementById('modeNewThinking').value
+        thinking: document.getElementById('modeNewThinking').value,
+        mountLevel: parseInt(document.getElementById('modeNewMountLevel').value, 10) || 0
     };
     fetch('/api/v1/llm-modes', {
         method: 'POST',
@@ -479,7 +530,6 @@ function modeSubmit() {
         .then(function (d) {
             modesMsgEl.textContent = d.ok ? '已添加运行模式' : '失败: ' + d.error;
             if (d.ok) {
-                document.getElementById('modeNewEndpoint').value = '';
                 document.getElementById('modeNewModel').value = '';
                 loadModes();
             }
@@ -530,7 +580,7 @@ function setBackupMode(mode, clear) {
 document.getElementById('modeAddBtn').onclick = modeSubmit;
 document.getElementById('modesRefresh').onclick = loadModes;
 var modeNewEndpointEl = document.getElementById('modeNewEndpoint');
-if (modeNewEndpointEl) { modeNewEndpointEl.addEventListener('input', syncModeDatalists); }
+if (modeNewEndpointEl) { modeNewEndpointEl.addEventListener('change', syncModeDatalists); }
 loadModes();
 
 document.getElementById('apiAddBtn').onclick = apiSubmit;
@@ -631,7 +681,72 @@ function buildProbeOverview(api, report) {
     for (var i = 0; i < rows.length; i++) {
         box.appendChild(probeKVRow(rows[i][0], rows[i][1], i === 6 ? (report.ok ? 'var(--ch-ok)' : 'var(--ch-err)') : ''));
     }
+    // 快速设为运行模式——端点别名 + 报告返回的模型（下拉）+ 思考 → POST /api/v1/llm-modes
+    var actRow = document.createElement('div');
+    actRow.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px';
+    var actLabel = document.createElement('span');
+    actLabel.style.cssText = 'color:var(--ch-fg-weak);min-width:110px';
+    actLabel.textContent = '设为运行模式';
+    actRow.appendChild(actLabel);
+    var modelIds = [];
+    for (var mi = 0; mi < modelItems.length; mi++) {
+        var mid = modelItems[mi] && modelItems[mi].id;
+        if (mid) { modelIds.push(mid); }
+    }
+    var pickModel = document.createElement('select');
+    pickModel.id = 'probeModeModel';
+    pickModel.className = 'input-mini';
+    for (var pi = 0; pi < modelIds.length; pi++) {
+        var mo = document.createElement('option');
+        mo.value = modelIds[pi];
+        mo.textContent = modelIds[pi];
+        if (report.defaultModel && modelIds[pi] === report.defaultModel) { mo.selected = true; }
+        pickModel.appendChild(mo);
+    }
+    actRow.appendChild(pickModel);
+    var pickThink = document.createElement('select');
+    pickThink.id = 'probeModeThinking';
+    pickThink.className = 'input-mini';
+    var thinkVals = ['low', 'high', 'max'];
+    for (var ti = 0; ti < thinkVals.length; ti++) {
+        var to = document.createElement('option');
+        to.value = thinkVals[ti];
+        to.textContent = '思考 ' + thinkVals[ti];
+        if (thinkVals[ti] === 'high') { to.selected = true; }
+        pickThink.appendChild(to);
+    }
+    actRow.appendChild(pickThink);
+    var addBtn = document.createElement('button');
+    addBtn.id = 'probeModeAddBtn';
+    addBtn.className = 'btn-mini accent';
+    addBtn.textContent = '设为运行模式';
+    addBtn.disabled = modelIds.length === 0;
+    addBtn.title = modelIds.length === 0 ? '模型探未通过——无模型可设' : '用该端点别名 + 所选模型 + 思考 新增一条运行模式';
+    addBtn.onclick = function () { probeModeAdd(alias, pickModel.value, pickThink.value); };
+    actRow.appendChild(addBtn);
+    box.appendChild(actRow);
     return box;
+}
+
+// 测试报告「设为运行模式」——POST /api/v1/llm-modes（端点别名 + 模型 + 思考）
+function probeModeAdd(alias, model, thinking) {
+    if (!alias || !model) {
+        apiProbeMsg.textContent = '设为运行模式失败：缺点名或模型';
+        return;
+    }
+    fetch('/api/v1/llm-modes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpointName: alias, model: model, thinking: thinking })
+    })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            apiProbeMsg.textContent = d.ok ? ('已设为运行模式：' + alias + '：' + model + '：' + thinking) : ('设为运行模式失败: ' + d.error);
+            if (d.ok && typeof loadModes === 'function') { loadModes(); }
+        })
+        .catch(function (e) {
+            apiProbeMsg.textContent = '请求失败: ' + e.message;
+        });
 }
 
 function probeKVRow(key, value, color) {

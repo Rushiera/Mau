@@ -23,6 +23,9 @@ type LlmModeConfig struct {
 	Model string `json:"model"`
 	// Thinking 思考强度（low / high / max）
 	Thinking string `json:"thinking"`
+	// MountLevel 挂载档位（0=跟随每猫兼容位 / 1=普通 / 2=专家 / 3=精通）——
+	// mount.level 打包进运行模式：本猫无显式 projectMountLevel 时按生效模式档位挂载。
+	MountLevel int `json:"mountLevel"`
 	// IsDefault 默认模式标记（唯一）
 	IsDefault bool `json:"isDefault"`
 	// IsBackup 备用模式标记（唯一；与默认互斥）
@@ -108,6 +111,9 @@ func normalizeLlmModeConfig(cfg *LlmModeConfig) error {
 	if cfg.Thinking == "" {
 		return errors.New("thinking 非法（low / high / max）")
 	}
+	if cfg.MountLevel < 0 || cfg.MountLevel > MountLevelMaster {
+		return errors.New("mountLevel 非法（0 跟随 / 1 普通 / 2 专家 / 3 精通）")
+	}
 	return nil
 }
 
@@ -192,6 +198,7 @@ func (s *LlmModeStore) EnsureSeed(endpointName, model, thinking string) bool {
 		EndpointName:  endpointName,
 		Model:         model,
 		Thinking:      effort,
+		MountLevel:    DefaultMountLevel(),
 		IsDefault:     true,
 	}
 	if err := normalizeLlmModeConfig(&cfg); err != nil {

@@ -160,3 +160,37 @@ func TestLlmAPIFindByDisplayName(t *testing.T) {
 		t.Fatal("未命中应返回 false")
 	}
 }
+
+// TestLlmModeMountLevelResolve 运行模式挂载档位——mount.level 打包进运行模式。
+// 判据：本猫独立选定模式（runModeAdjust.modeId）的 mountLevel 优先于默认模式；
+// 每猫显式 projectMountLevel 仍最优先；非法 mountLevel 被归一校验拒绝。
+func TestLlmModeMountLevelResolve(t *testing.T) {
+	store, _ := newTestModeStore(t)
+	def := LlmModeConfig{SchemaVersion: 1, ModeID: "11111111-1111-1111-1111-111111111111", EndpointName: "主站", Model: "m1", Thinking: "high", MountLevel: 2}
+	alt := LlmModeConfig{SchemaVersion: 1, ModeID: "22222222-2222-2222-2222-222222222222", EndpointName: "主站", Model: "m2", Thinking: "high", MountLevel: 1}
+	if err := store.Save(def); err != nil {
+		t.Fatalf("保存默认模式失败：%v", err)
+	}
+	if err := store.Save(alt); err != nil {
+		t.Fatalf("保存第二模式失败：%v", err)
+	}
+	SetActiveModeStore(store)
+	defer SetActiveModeStore(nil)
+	if got := ResolveMountLevel(nil); got != MountLevelExpert {
+		t.Fatalf("默认模式 mountLevel=2 → 专家，实际 %d", got)
+	}
+	cfg := &CatCfg{RunModeAdjust: &RunModeAdjust{ModeID: alt.ModeID}}
+	if got := ResolveMountLevel(cfg); got != MountLevelNormal {
+		t.Fatalf("本猫独立选定模式 mountLevel=1 → 普通，实际 %d", got)
+	}
+	cfg.ProjectMountLevel = MountLevelMaster
+	if got := ResolveMountLevel(cfg); got != MountLevelMaster {
+		t.Fatalf("每猫显式档位最优先，实际 %d", got)
+	}
+	bad := def
+	bad.ModeID = "33333333-3333-3333-3333-333333333333"
+	bad.MountLevel = 4
+	if err := store.Save(bad); err == nil {
+		t.Fatal("mountLevel=4 应被拒")
+	}
+}
