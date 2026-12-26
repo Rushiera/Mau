@@ -343,26 +343,41 @@ function irRenderPackOptions(sel, packs) {
     }
 }
 
-/// 填充下拉选项（toolPackState 未载入时补拉一次 GET /api/v1/toolpack）
+/// 填充下拉选项（toolPackState 未载入时补拉一次 GET /api/v1/toolpack——同块多个下拉共享一次在途拉取）
+var irPackFillPending = false;
+var irPackFillWaiters = [];
+
 function irFillPackSelect(sel) {
     if (!sel) { return; }
     if (typeof toolPackState !== 'undefined' && toolPackState && toolPackState.packs && toolPackState.packs.length) {
         irRenderPackOptions(sel, toolPackState.packs);
         return;
     }
+    irPackFillWaiters.push(sel);
+    if (irPackFillPending) { return; }
+    irPackFillPending = true;
     var cat = (typeof appState !== 'undefined' && appState && appState.meta && appState.meta.catId) ? appState.meta.catId : '';
     fetch('/api/v1/toolpack?cat=' + encodeURIComponent(cat))
         .then(function (r) { return r.json(); })
         .then(function (d) {
+            irPackFillPending = false;
+            var waiters = irPackFillWaiters;
+            irPackFillWaiters = [];
             if (!d || !d.ok) { return; }
             if (typeof toolPackState !== 'undefined' && toolPackState) {
                 toolPackState.packs = d.packs || [];
                 toolPackState.current = d.toolPack || toolPackState.current;
                 toolPackState.loaded = true;
             }
-            irRenderPackOptions(sel, d.packs || []);
+            for (var i = 0; i < waiters.length; i++) {
+                irRenderPackOptions(waiters[i], d.packs || []);
+            }
         })
-        .catch(function () { /* 兜底：保持单项 select（当前值可读） */ });
+        .catch(function () {
+            irPackFillPending = false;
+            irPackFillWaiters = [];
+            /* 兜底：保持单项 select（当前值可读） */
+        });
 }
 
 /// 绑定工具包下拉（可多处：只看回复一行 / 已启用工具头）——change → POST /api/v1/toolpack（新会话生效）
@@ -436,8 +451,11 @@ function injectReportHtml(p) {
         + (failed > 0 ? ' · 失败 ' + failed : '')
         + ' · ≈' + tokK + 'k token</div>';
     // 只看回复（core）视图专显一行工具包下拉——只显示加载包（可选切换），不显示工具明细（该视图 .ir-tools 整块隐藏）
-    html += '<div class="ir-toolpack-line"><span class="ir-toolpack-label">工具包</span>'
-        + irPackPickerHtml(d.toolPack || 'mau') + '</div>';
+    // 仅新报告（带 toolPack 字段）出该行——旧载荷无包字段不凭空显示「Mau CLI」
+    if (d.toolPack) {
+        html += '<div class="ir-toolpack-line"><span class="ir-toolpack-label">工具包</span>'
+            + irPackPickerHtml(d.toolPack) + '</div>';
+    }
     if (rows.length > 0) { html += irColsHtml(rows); }
     html += '<div class="ir-actions">'
         + '<button class="ir-btn' + (mount ? ' on' : '') + '" data-ir-mount="1">'
