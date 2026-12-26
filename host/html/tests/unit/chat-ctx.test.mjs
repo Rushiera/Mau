@@ -240,6 +240,21 @@ describe('运行模式标签（apirole.js）', () => {
         expect(node.className).toContain('backup');
     });
 
+    it('独立态（非备用）加 independent 类 · 备用态不显独立色（备用优先）', async () => {
+        mockEndpoints({ '/api/v1/api-role': Object.assign({}, ROLE_PAYLOAD, { independent: true, catModeId: 'm-backup' }) });
+        window.apiRoleRefresh();
+        await flushMicro();
+        let node = document.getElementById('chatApiRole');
+        expect(node.className).toContain('independent');
+        expect(node.className).not.toContain('backup');
+        mockEndpoints({ '/api/v1/api-role': Object.assign({}, ROLE_PAYLOAD, { role: '备用', independent: true, catModeId: 'm-backup' }) });
+        window.apiRoleRefresh();
+        await flushMicro();
+        node = document.getElementById('chatApiRole');
+        expect(node.className).toContain('backup');
+        expect(node.className).not.toContain('independent');
+    });
+
     it('无运行模式（active=false）回落占位（不显示假值）', async () => {
         mockEndpoints({ '/api/v1/api-role': { role: '主要', active: false, modes: [] } });
         window.apiRoleRefresh();

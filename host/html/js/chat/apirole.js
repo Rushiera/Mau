@@ -41,11 +41,10 @@ function apiRoleRender(d) {
         var text = apiRoleText(d);
         main.textContent = (text.length > 0) ? text : '—';
     }
-    if (d && d.role === '备用') {
-        node.classList.add('backup');
-    } else {
-        node.classList.remove('backup');
-    }
+    // 备用态 = 绿（与 API 池备用标记同色系）；本猫独立（非备用）= 紫（--ch-identity）——备用优先
+    var isBackup = !!(d && d.role === '备用');
+    node.classList.toggle('backup', isBackup);
+    node.classList.toggle('independent', !!(d && d.independent) && !isBackup);
 }
 
 /// 读取——运行模式真源投影；失败出声（回落占位）；小窗开着时随之重绘
