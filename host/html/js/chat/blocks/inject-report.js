@@ -557,14 +557,20 @@ function irBindMount(bubble, mountNow, levelNow) {
 
     function post(project, level) {
         // 挂载语义在宿主侧：会话未开对话 → 立即重建生效；已有对话 → 只落盘，下个新会话生效（不弹确认）
-        // level 缺省沿用当前档位——取消挂载不传（先解挂，档位保留）
-        var useLevel = (typeof level === 'number') ? level : levelNow;
+        // level 只在「显式切档」（档位按钮点击）时随包；选择项目 / 取消挂载不带——宿主按生效运行模式的
+        // L3挂载 走（2026-12-26：挂载动作不得把旧注入报告的档位写回模式档位）
+        var useLevel = levelNow;
+        var payload = { cat: catId(), project: project || '' };
+        if (typeof level === 'number') {
+            useLevel = level;
+            payload.level = level;
+        }
         btn.disabled = true;
         if (expBtn) { expBtn.disabled = true; }
         fetch('/api/v1/inject/project', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cat: catId(), project: project || '', level: useLevel })
+            body: JSON.stringify(payload)
         }).then(function (r) { return r.json(); }).then(function (res) {
             btn.disabled = false;
             if (expBtn) { expBtn.disabled = false; }

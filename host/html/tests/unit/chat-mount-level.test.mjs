@@ -164,12 +164,16 @@ describe('档位按钮——点击循环落盘', () => {
 });
 
 describe('档位按钮——未挂载起手', () => {
-    it('选项目挂载成功后——档位按钮补进操作条，默认专家(2)', async () => {
-        globalThis.fetch = async (url) => ({
-            json: async () => (String(url).indexOf('/projects') >= 0
-                ? { ok: true, projects: [{ name: 'Mau', lastWrite: Date.now() }] }
-                : { ok: true, msg: '已挂载 Mau——会话重建中' })
-        });
+    it('选项目挂载成功后——档位按钮补进操作条，默认专家(2)；挂载请求不带 level（不改写模式档位）', async () => {
+        const calls = [];
+        globalThis.fetch = async (url, opt) => {
+            calls.push({ url: String(url), opt: opt });
+            return {
+                json: async () => (String(url).indexOf('/projects') >= 0
+                    ? { ok: true, projects: [{ name: 'Mau', lastWrite: Date.now() }] }
+                    : { ok: true, msg: '已挂载 Mau——会话重建中' })
+            };
+        };
         const row = renderMount('', null, null);
         expect(levelBtn(row)).toBeNull();
         row.querySelector('[data-ir-mount]').onclick();
@@ -179,5 +183,10 @@ describe('档位按钮——未挂载起手', () => {
         const btn = levelBtn(row);
         expect(btn).not.toBeNull();
         expect(btn.getAttribute('data-level')).toBe('2');
+        const mountCall = calls.find((c) => String(c.url).endsWith('/api/v1/inject/project'));
+        expect(mountCall).toBeTruthy();
+        const body = JSON.parse(mountCall.opt.body);
+        expect(body.project).toBe('Mau');
+        expect(body.level).toBeUndefined();
     });
 });
