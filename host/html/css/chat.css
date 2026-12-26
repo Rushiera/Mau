@@ -1040,20 +1040,20 @@ body.chat-imgbox-open { overflow: hidden; }
 .ch-fp-err { color: var(--ch-warn); }
 .ch-fp-result { display: flex; flex-direction: column; gap: 6px; }
 .ch-fp-summary { border-top: 1px solid var(--ch-line-faint); padding-top: 6px; }
+.ch-fp-sum-line { color: var(--ch-fg); font-size: var(--ch-fs-tag); word-break: break-all; }
 .ch-fp-section { border-top: 1px solid var(--ch-line-faint); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .ch-fp-sec-head { color: var(--ch-fg-muted); font-size: var(--ch-fs-tag); }
-.ch-fp-compare-row { display: flex; gap: 4px; align-items: center; }
 .ch-fp-cmp-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .ch-fp-verdict { font-weight: bold; }
-.ch-fp-verdict-match { color: var(--ch-note-done); }
-.ch-fp-verdict-uncertain { color: var(--ch-warn); }
-.ch-fp-verdict-mismatch { color: var(--ch-err); }
-.ch-fp-verdict-insufficient { color: var(--ch-fg-weak); }
-.ch-fp-cmp-row, .ch-fp-dist-row { display: flex; gap: 6px; align-items: baseline; font-size: var(--ch-fs-tag); flex-wrap: wrap; }
-.ch-fp-cmp-cell, .ch-fp-dist-cell { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ch-fg-muted); }
-.ch-fp-cmp-jsd { flex: none; color: var(--ch-fg); font-variant-numeric: tabular-nums; }
-.ch-fp-cmp-n, .ch-fp-dist-n { flex: none; color: var(--ch-fg-weak); font-variant-numeric: tabular-nums; }
-.ch-fp-dist-top { flex: 1 1 100%; color: var(--ch-fg-muted); word-break: break-all; }
+.ch-fp-verdict-scored { color: var(--ch-note-done); }
+.ch-fp-verdict-partial { color: var(--ch-warn); }
+.ch-fp-verdict-unscorable, .ch-fp-verdict-not_model { color: var(--ch-err); }
+.ch-fp-mean { color: var(--ch-fg-muted); font-size: var(--ch-fs-tag); }
+.ch-fp-cand-row { display: flex; gap: 6px; align-items: baseline; font-size: var(--ch-fs-tag); }
+.ch-fp-cand-rank { flex: none; width: 18px; color: var(--ch-fg-weak); font-variant-numeric: tabular-nums; }
+.ch-fp-cand-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ch-fg); }
+.ch-fp-cand-score { flex: none; color: var(--ch-fg-muted); font-variant-numeric: tabular-nums; }
+.ch-fp-dist-row { display: flex; gap: 6px; align-items: baseline; font-size: var(--ch-fs-tag); flex-wrap: wrap; color: var(--ch-fg-muted); }
 /* 已进行过的测试记录（2026-12-26 · G51）——「最后一次测试」行 + 历史列表（服务端持久化 · 全局共享 · 点一行载入） */
 .ch-fp-runs { display: flex; flex-direction: column; gap: 3px; padding: 2px 0 6px; border-bottom: 1px solid var(--ch-line-faint); }
 .ch-fp-runs-head { color: var(--ch-fg-muted); font-size: var(--ch-fs-tag); }

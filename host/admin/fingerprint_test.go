@@ -1,9 +1,12 @@
 package admin
 
+// 模型指纹 HTTP 面测试（Dubias 整数序列 · 2026-12-26 换测试方式）。
+// 执行器用 seam（fingerprintRunFn）注入——真库跑测在 host/llm/dubias_test.go。
+
 import (
+	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,83 +17,111 @@ import (
 	"cathome5/host/llm"
 )
 
-// fpAdminMockAnswer 按题目给确定答案（与 llm fingerprint 测试同构）。
-func fpAdminMockAnswer(user string) string {
-	lower := strings.ToLower(user)
-	switch {
-	case strings.Contains(user, "1 到 100") || strings.Contains(user, "1 至 100") || strings.Contains(lower, "1 and 100") || strings.Contains(lower, "1 to 100"):
-		return "42"
-	case strings.Contains(user, "1 到 10") || strings.Contains(lower, "1 and 10") || strings.Contains(lower, "1 to 10"):
-		return "7"
-	case strings.Contains(user, "字母") || strings.Contains(lower, "letter"):
-		return "q"
-	case strings.Contains(user, "颜色") || strings.Contains(lower, "color"):
-		return "blue"
-	case strings.Contains(user, "硬币") || strings.Contains(lower, "coin"):
-		return "heads"
-	case strings.Contains(user, "动物") || strings.Contains(lower, "animal"):
-		return "cat"
-	case strings.Contains(user, "城市") || strings.Contains(lower, "city"):
-		return "paris"
-	default:
-		return "7"
+// stubFingerprintRun 注入一轮指纹执行器（t.Cleanup 还原）。
+func stubFingerprintRun(t *testing.T, fn func(context.Context, llm.DubiasRunOptions) (*llm.DubiasResult, error)) {
+	t.Helper()
+	orig := fingerprintRunFn
+	fingerprintRunFn = fn
+	t.Cleanup(func() { fingerprintRunFn = orig })
+}
+
+// seedDubiasMeta 在临时数据根里放一份最简 Dubias 库元数据（让 DubiasDataInfo Ready）。
+func seedDubiasMeta(t *testing.T, root string) {
+	t.Helper()
+	dir := filepath.Join(root, "fingerprints", "dubias")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unified_bank.json"),
+		[]byte(`{"built_at":"2026-12-22T07:32:45.044Z","models":[{"id":"m1"},{"id":"m2"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "shared_detector.bin"), []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// newFingerprintAdminMock 造一个最小 chat/completions mock 端点。
-func newFingerprintAdminMock(t *testing.T) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		var body struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		user := ""
-		for _, m := range body.Messages {
-			if m.Role == "user" {
-				user = m.Content
-			}
-		}
-		content := fpAdminMockAnswer(user)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"` + content + `"}}]}`))
-	}))
+// fpCannedDubiasResult 造一份可复现的 Dubias 结果（scored）。
+func fpCannedDubiasResult() *llm.DubiasResult {
+	prob := 0.87
+	score := 1.2
+	return &llm.DubiasResult{
+		Protocol:             llm.DubiasProtocol,
+		DataBuiltAt:          "2026-12-22T07:32:45.044Z",
+		Decision:             "scored",
+		Prediction:           "mock-model-x",
+		PredictionName:       "mock-model-x",
+		FamilyPrediction:     "gpt",
+		FamilyPredictionName: "GPT",
+		Probability:          &prob,
+		ProbabilityStatus:    "reference_calibrated",
+		RankingScore:         &score,
+		Candidates: []llm.DubiasCandidate{
+			{Model: "mock-model-x", DisplayName: "mock-model-x", Family: "gpt", FamilyName: "GPT", Score: 1.2, Probability: &prob},
+			{Model: "mock-model-y", DisplayName: "mock-model-y", Family: "gpt", FamilyName: "GPT", Score: 0.4},
+		},
+		CandidatesTotal: 89,
+		UsedOutputs:     3,
+		Samples: []llm.DubiasSampleSummary{
+			{Index: 0, State: "complete", Count: 300, ExpectedCount: 300},
+			{Index: 1, State: "complete", Count: 310, ExpectedCount: 310},
+			{Index: 2, State: "complete", Count: 292, ExpectedCount: 292},
+		},
+		Diagnostics: []llm.DubiasDiagnostic{{Index: 0, ParsedNumbers: 300, MinimumNumbers: 165, Accepted: true}},
+		Sequence:    &llm.DubiasSequence{Autocorrelation: -0.6, SmallStepShare: 0.01, ModelLike: true},
+		Evidence:    llm.DubiasEvidence{Label: "Calibrated ranking", Reason: "Confidence is a closed-set probability within the reference bank.", Method: "reference-calibrated-ranking"},
+	}
 }
 
-// TestFingerprintEndpoints 端到端：options → run → poll → compare 公开参照 → match 公开数据集 → 本地参照端点已移除。
-func TestFingerprintEndpoints(t *testing.T) {
-	deps, root := newTestDeps(t)
-	mock := newFingerprintAdminMock(t)
-	defer mock.Close()
-
+// saveMockEndpointConfig 往 LLMStore 存一条 mock 端点配置。
+func saveMockEndpointConfig(t *testing.T, deps *Deps) string {
+	t.Helper()
 	apiConfigID := "11111111-2222-3333-4444-555555555555"
 	if err := deps.LLMStore.Save(config.LlmAPIConfig{
 		SchemaVersion: 1,
 		APIConfigID:   apiConfigID,
 		DisplayName:   "mock 端点",
 		APIType:       "ds",
-		Endpoint:      mock.URL + "/v1",
+		Endpoint:      "http://127.0.0.1:1/v1",
 		DefaultModel:  "mock-model",
 	}, "test-key"); err != nil {
 		t.Fatalf("LLMStore.Save 失败: %v", err)
 	}
+	return apiConfigID
+}
 
-	// 1) options
+// TestFingerprintEndpoints 端到端：options → run → poll → 结果；旧 compare / match 端点已移除。
+func TestFingerprintEndpoints(t *testing.T) {
+	deps, root := newTestDeps(t)
+	apiConfigID := saveMockEndpointConfig(t, deps)
+
+	// 0) 数据未就位：options 报 DataReady=false；run 被拒
 	rec := do(t, deps, http.MethodGet, "/api/v1/fingerprint/options", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("options 状态码 %d: %s", rec.Code, rec.Body.String())
-	}
 	var options fingerprintOptionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &options); err != nil {
+		t.Fatalf("options 解析失败: %v", err)
+	}
+	if !options.OK || options.Method.DataReady || options.Method.Protocol != llm.DubiasProtocol {
+		t.Fatalf("未就位 options 不符: %+v", options)
+	}
+	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run", `{"configId":"`+apiConfigID+`"}`)
+	if !strings.Contains(rec.Body.String(), `"ok":false`) {
+		t.Fatalf("缺数据应拒绝: %s", rec.Body.String())
+	}
+
+	// 1) 数据就位 + 注入执行器
+	seedDubiasMeta(t, root)
+	var gotOpts llm.DubiasRunOptions
+	stubFingerprintRun(t, func(ctx context.Context, opt llm.DubiasRunOptions) (*llm.DubiasResult, error) {
+		gotOpts = opt
+		if opt.OnProgress != nil {
+			opt.OnProgress(1, llm.DubiasChallenges, 0)
+			opt.OnProgress(llm.DubiasChallenges, llm.DubiasChallenges, 0)
+		}
+		return fpCannedDubiasResult(), nil
+	})
+	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/options", "")
+	options = fingerprintOptionsResponse{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &options); err != nil {
 		t.Fatalf("options 解析失败: %v", err)
 	}
@@ -100,25 +131,14 @@ func TestFingerprintEndpoints(t *testing.T) {
 	if !options.Endpoints[0].HasKey || !options.Endpoints[0].IsDefault {
 		t.Errorf("endpoint 标记不符: %+v", options.Endpoints[0])
 	}
-	if len(options.Presets) != 3 {
-		t.Errorf("presets 数 = %d（期望 3）", len(options.Presets))
-	}
-	bundledCount := 0
-	for _, ref := range options.Refs {
-		if ref.Source != "bundled" {
-			t.Errorf("options 出现非公开参照: %+v", ref)
-		}
-		if ref.Source == "bundled" {
-			bundledCount++
-		}
-	}
-	if bundledCount != 172 {
-		t.Errorf("内置参照数 = %d（期望 172）", bundledCount)
+	if !options.Method.DataReady || options.Method.ModelCount != 2 ||
+		options.Method.DataBuiltAt != "2026-12-22T07:32:45.044Z" || options.Method.Challenges != llm.DubiasChallenges {
+		t.Errorf("method 信息不符: %+v", options.Method)
 	}
 
-	// 2) run
+	// 2) run → 3 道挑战
 	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run",
-		`{"configId":"`+apiConfigID+`","model":"mock-model","preset":"quick"}`)
+		`{"configId":"`+apiConfigID+`","model":"mock-model"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("run 状态码 %d: %s", rec.Code, rec.Body.String())
 	}
@@ -126,101 +146,151 @@ func TestFingerprintEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &runResp); err != nil {
 		t.Fatalf("run 解析失败: %v", err)
 	}
-	if !runResp.OK || runResp.RunID == "" {
+	if !runResp.OK || runResp.RunID == "" || runResp.Total != llm.DubiasChallenges || runResp.Model != "mock-model" {
 		t.Fatalf("run 回执不符: %+v", runResp)
 	}
-	if runResp.Total != 60 {
-		t.Errorf("total = %d（期望 60 = quick 4×15）", runResp.Total)
-	}
 
-	// 3) poll until done
-	var view fingerprintRunView
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/run?id="+runResp.RunID, "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("poll 状态码 %d: %s", rec.Code, rec.Body.String())
-		}
-		view = fingerprintRunView{}
-		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-			t.Fatalf("poll 解析失败: %v", err)
-		}
-		if view.State == "done" || view.State == "error" || view.State == "canceled" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("poll 超时（state=%s done=%d/%d）", view.State, view.Done, view.Total)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// 3) poll 到 done
+	view := fpPollUntilDone(t, deps, runResp.RunID)
 	if view.State != "done" {
 		t.Fatalf("run 未完成: state=%s error=%s", view.State, view.Error)
 	}
-	if view.Result == nil || len(view.Result.Cells) != 4 {
-		t.Fatalf("result 不符: %+v", view.Result)
+	if view.Done != llm.DubiasChallenges || view.Total != llm.DubiasChallenges || view.Errors != 0 {
+		t.Errorf("进度字段不符: %+v", view)
 	}
-	if view.Result.Cells["random-number-1-100:en"].Counts["42"] != 15 {
-		t.Errorf("random-number-1-100:en 42 计数 = %d（期望 15）",
-			view.Result.Cells["random-number-1-100:en"].Counts["42"])
+	if gotOpts.APIKey != "test-key" || gotOpts.Model != "mock-model" || gotOpts.DataRoot != root {
+		t.Errorf("执行器入参不符: %+v", gotOpts)
 	}
-	if view.Result.SplitHalfJSD == nil {
-		t.Error("splitHalfJsd 为 nil（15 个样本应可分半）")
+	if view.Result == nil || view.Result.Decision != "scored" || view.Result.Prediction != "mock-model-x" {
+		t.Fatalf("结果不符: %+v", view.Result)
 	}
-
-	// 4) compare with bundled → ok 且给出判决（mock 与论文数据集可能 match/uncertain/mismatch）
-	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/compare",
-		`{"id":"`+runResp.RunID+`","ref":"openai/gpt-4o"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("compare 状态码 %d: %s", rec.Code, rec.Body.String())
-	}
-	var cmp fingerprintCompareResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &cmp); err != nil {
-		t.Fatalf("compare 解析失败: %v", err)
-	}
-	if !cmp.OK || cmp.Verdict == "" || cmp.ComparableCells != 4 || cmp.RefSource != "bundled" {
-		t.Fatalf("compare bundled 不符: %s", rec.Body.String())
+	if view.Result.Probability == nil || *view.Result.Probability != 0.87 || len(view.Result.Candidates) != 2 {
+		t.Errorf("结果字段不符: %+v", view.Result)
 	}
 
-	// 5) match against public dataset → top 5（meanJsd 升序）
-	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/match",
-		`{"id":"`+runResp.RunID+`"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("match 状态码 %d: %s", rec.Code, rec.Body.String())
-	}
-	var mt fingerprintMatchResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &mt); err != nil {
-		t.Fatalf("match 解析失败: %v", err)
-	}
-	if !mt.OK || mt.Total != 172 || len(mt.Matches) == 0 || len(mt.Matches) > fingerprintMatchTop {
-		t.Fatalf("match 响应不符: %s", rec.Body.String())
-	}
-	for i := 1; i < len(mt.Matches); i++ {
-		if mt.Matches[i].MeanJSD < mt.Matches[i-1].MeanJSD {
-			t.Errorf("match 未按 meanJsd 升序: %+v", mt.Matches)
-		}
-	}
-	if mt.Matches[0].Ref == "" || mt.Matches[0].ComparableCells < 4 {
-		t.Errorf("match 首项不符: %+v", mt.Matches[0])
-	}
-
-	// 6) 本地参照端点已移除 → 404
-	for _, path := range []string{"/api/v1/fingerprint/refs/save", "/api/v1/fingerprint/refs/delete"} {
-		rec = do(t, deps, http.MethodPost, path, `{"id":"x","name":"y"}`)
+	// 4) 旧 compare / match 端点已移除（未注册 → 404）
+	for _, path := range []string{"/api/v1/fingerprint/compare", "/api/v1/fingerprint/match"} {
+		rec = do(t, deps, http.MethodPost, path, `{"id":"x"}`)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s 应为 404，实得 %d: %s", path, rec.Code, rec.Body.String())
 		}
 	}
 
-	// 7) 参数校验：未知预设具名拒绝
-	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run",
-		`{"configId":"`+apiConfigID+`","preset":"no-such"}`)
+	// 5) 参数校验：不存在的 configId 具名拒绝
+	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run", `{"configId":"no-such"}`)
 	if !strings.Contains(rec.Body.String(), `"ok":false`) {
-		t.Fatalf("未知预设应拒绝: %s", rec.Body.String())
+		t.Fatalf("未知端点应拒绝: %s", rec.Body.String())
+	}
+}
+
+// TestFingerprintRunPersist 验证：终态落盘 → 清内存（模拟宿主重启）→ 盘上读回 + runs 列表 + 旧协议记录被跳过。
+func TestFingerprintRunPersist(t *testing.T) {
+	deps, root := newTestDeps(t)
+	apiConfigID := saveMockEndpointConfig(t, deps)
+	seedDubiasMeta(t, root)
+	stubFingerprintRun(t, func(ctx context.Context, opt llm.DubiasRunOptions) (*llm.DubiasResult, error) {
+		return fpCannedDubiasResult(), nil
+	})
+
+	rec := do(t, deps, http.MethodPost, "/api/v1/fingerprint/run",
+		`{"configId":"`+apiConfigID+`","model":"mock-model"}`)
+	var runResp fingerprintRunResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &runResp); err != nil || !runResp.OK || runResp.RunID == "" {
+		t.Fatalf("run 回执不符: %s", rec.Body.String())
+	}
+	view := fpPollUntilDone(t, deps, runResp.RunID)
+	if view.State != "done" {
+		t.Fatalf("run 未完成: state=%s error=%s", view.State, view.Error)
 	}
 
-	// 数据根下确有指纹目录（保存 / 删除后目录留空即过）
-	if root == "" {
-		t.Fatal("数据根为空")
+	// 1) 终态落盘（<DataRoot>/fingerprints/runs/<id>.json）+ protocol 标记
+	file := filepath.Join(root, "fingerprints", "runs", runResp.RunID+".json")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("落盘文件不存在: %v", err)
+	}
+	var onDisk fingerprintRunRecord
+	if err := json.Unmarshal(raw, &onDisk); err != nil || onDisk.Protocol != llm.DubiasProtocol {
+		t.Fatalf("落盘 protocol 不符: %s", raw)
+	}
+
+	// 2) 清内存 job 表（模拟宿主重启 / 1 h 过期）
+	deps.fingerprintMu.Lock()
+	deps.fingerprintJobs = nil
+	deps.fingerprintMu.Unlock()
+
+	// 3) GET run?id= 从盘上记录读回
+	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/run?id="+runResp.RunID, "")
+	var diskView fingerprintRunView
+	if err := json.Unmarshal(rec.Body.Bytes(), &diskView); err != nil {
+		t.Fatalf("盘上 run 解析失败: %v", err)
+	}
+	if !diskView.OK || diskView.State != "done" || diskView.Result == nil || diskView.Result.Decision != "scored" {
+		t.Fatalf("盘上 run 读回不符: %s", rec.Body.String())
+	}
+	if diskView.Model != "mock-model" || diskView.StartedAt == "" {
+		t.Errorf("盘上 run 元信息不符: %+v", diskView)
+	}
+
+	// 4) 旧 one-token 记录（无 protocol）留盘但不再列出
+	old := `{"id":"fp-old","state":"done","model":"old-model","startedAt":"2026-12-26T10:00:00+08:00"}`
+	if err := os.WriteFile(filepath.Join(root, "fingerprints", "runs", "fp-old.json"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/runs", "")
+	var runs fingerprintRunsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &runs); err != nil {
+		t.Fatalf("runs 解析失败: %v", err)
+	}
+	if !runs.OK || len(runs.Runs) != 1 {
+		t.Fatalf("runs 列表不符: %s", rec.Body.String())
+	}
+	summary := runs.Runs[0]
+	if summary.ID != runResp.RunID || summary.Model != "mock-model" || summary.State != "done" {
+		t.Errorf("summary 不符: %+v", summary)
+	}
+	if summary.Decision != "scored" || summary.Prediction != "mock-model-x" || summary.Probability == nil {
+		t.Errorf("summary 结果字段不符: %+v", summary)
+	}
+	// 旧记录按 id 也读不出（loadFingerprintRunRecord 只认 dubias/v1）
+	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/run?id=fp-old", "")
+	if !strings.Contains(rec.Body.String(), `"ok":false`) {
+		t.Errorf("旧协议记录不应读出: %s", rec.Body.String())
+	}
+}
+
+// TestFingerprintRunsBackfill 验证：内存任务表里已终态但盘上没有的记录，GET runs 时补写盘。
+func TestFingerprintRunsBackfill(t *testing.T) {
+	deps, root := newTestDeps(t)
+	seedDubiasMeta(t, root)
+	deps.fingerprintJobs = map[string]*fingerprintJob{
+		"fp-legacy-1": {
+			id:           "fp-legacy-1",
+			state:        "done",
+			done:         llm.DubiasChallenges,
+			total:        llm.DubiasChallenges,
+			model:        "legacy-model",
+			endpointName: "legacy 端点",
+			startedAt:    time.Date(2026, 12, 26, 16, 0, 0, 0, time.UTC),
+			elapsedMs:    1234,
+			result:       fpCannedDubiasResult(),
+		},
+	}
+	rec := do(t, deps, http.MethodGet, "/api/v1/fingerprint/runs", "")
+	var runs fingerprintRunsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &runs); err != nil || !runs.OK {
+		t.Fatalf("runs 解析失败: %s", rec.Body.String())
+	}
+	if len(runs.Runs) != 1 || runs.Runs[0].ID != "fp-legacy-1" {
+		t.Fatalf("回填后 runs 不符: %s", rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "fingerprints", "runs", "fp-legacy-1.json")); err != nil {
+		t.Fatalf("回填文件不存在: %v", err)
+	}
+	// 再拉一次不重复 / 不报错
+	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/runs", "")
+	if strings.Count(rec.Body.String(), `"id":"fp-legacy-1"`) != 1 {
+		t.Fatalf("二次读取出现重复: %s", rec.Body.String())
 	}
 }
 
@@ -244,133 +314,5 @@ func fpPollUntilDone(t *testing.T, deps *Deps, runID string) fingerprintRunView 
 			t.Fatalf("poll 超时（state=%s done=%d/%d）", view.State, view.Done, view.Total)
 		}
 		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-// TestFingerprintRunPersist 验证：终态落盘 → 内存清空（模拟宿主重启）后仍可读回 + runs 列表 + compare / match 走盘上记录。
-func TestFingerprintRunPersist(t *testing.T) {
-	deps, root := newTestDeps(t)
-	mock := newFingerprintAdminMock(t)
-	defer mock.Close()
-
-	apiConfigID := "11111111-2222-3333-4444-555555555555"
-	if err := deps.LLMStore.Save(config.LlmAPIConfig{
-		SchemaVersion: 1,
-		APIConfigID:   apiConfigID,
-		DisplayName:   "mock 端点",
-		APIType:       "ds",
-		Endpoint:      mock.URL + "/v1",
-		DefaultModel:  "mock-model",
-	}, "test-key"); err != nil {
-		t.Fatalf("LLMStore.Save 失败: %v", err)
-	}
-
-	rec := do(t, deps, http.MethodPost, "/api/v1/fingerprint/run",
-		`{"configId":"`+apiConfigID+`","model":"mock-model","preset":"quick"}`)
-	var runResp fingerprintRunResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &runResp); err != nil || !runResp.OK || runResp.RunID == "" {
-		t.Fatalf("run 回执不符: %s", rec.Body.String())
-	}
-	view := fpPollUntilDone(t, deps, runResp.RunID)
-	if view.State != "done" {
-		t.Fatalf("run 未完成: state=%s error=%s", view.State, view.Error)
-	}
-
-	// 1) 终态落盘（<DataRoot>/fingerprints/runs/<id>.json）
-	file := filepath.Join(root, "fingerprints", "runs", runResp.RunID+".json")
-	if _, err := os.Stat(file); err != nil {
-		t.Fatalf("落盘文件不存在: %v", err)
-	}
-
-	// 2) 清内存 job 表（模拟宿主重启 / 1 h 过期）
-	deps.fingerprintMu.Lock()
-	deps.fingerprintJobs = nil
-	deps.fingerprintMu.Unlock()
-
-	// 3) GET run?id= 从盘上记录读回（state / result / model 齐）
-	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/run?id="+runResp.RunID, "")
-	var diskView fingerprintRunView
-	if err := json.Unmarshal(rec.Body.Bytes(), &diskView); err != nil {
-		t.Fatalf("盘上 run 解析失败: %v", err)
-	}
-	if !diskView.OK || diskView.State != "done" || diskView.Result == nil || len(diskView.Result.Cells) != 4 {
-		t.Fatalf("盘上 run 读回不符: %s", rec.Body.String())
-	}
-	if diskView.Model != "mock-model" || diskView.Preset != "quick" || diskView.StartedAt == "" || diskView.ElapsedMs <= 0 {
-		t.Errorf("盘上 run 元信息不符: %+v", diskView)
-	}
-
-	// 4) runs 列表（最新在前 · 摘要含分半/格数/有效样本）
-	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/runs", "")
-	var runs fingerprintRunsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &runs); err != nil {
-		t.Fatalf("runs 解析失败: %v", err)
-	}
-	if !runs.OK || len(runs.Runs) != 1 {
-		t.Fatalf("runs 列表不符: %s", rec.Body.String())
-	}
-	summary := runs.Runs[0]
-	if summary.ID != runResp.RunID || summary.Model != "mock-model" || summary.Preset != "quick" || summary.State != "done" {
-		t.Errorf("summary 不符: %+v", summary)
-	}
-	if summary.SplitHalfJSD == nil || summary.CellCount != 4 || summary.ValidSamples != 60 {
-		t.Errorf("summary 数据不符: %+v", summary)
-	}
-
-	// 5) 盘上记录仍可用于 compare / match（内存表已空）
-	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/compare",
-		`{"id":"`+runResp.RunID+`","ref":"openai/gpt-4o"}`)
-	var cmp fingerprintCompareResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &cmp); err != nil || !cmp.OK || cmp.Verdict == "" {
-		t.Fatalf("盘上记录 compare 失败: %s", rec.Body.String())
-	}
-	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/match",
-		`{"id":"`+runResp.RunID+`"}`)
-	var mt fingerprintMatchResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &mt); err != nil || !mt.OK || len(mt.Matches) == 0 {
-		t.Fatalf("盘上记录 match 失败: %s", rec.Body.String())
-	}
-}
-
-// TestFingerprintRunsBackfill 验证：内存任务表里已终态但盘上没有的记录，GET runs 时补写盘。
-func TestFingerprintRunsBackfill(t *testing.T) {
-	deps, root := newTestDeps(t)
-	split := 0.12
-	deps.fingerprintJobs = map[string]*fingerprintJob{
-		"fp-legacy-1": {
-			id:           "fp-legacy-1",
-			state:        "done",
-			done:         60,
-			total:        60,
-			model:        "legacy-model",
-			endpointName: "legacy 端点",
-			preset:       "quick",
-			startedAt:    time.Date(2026, 12, 26, 16, 0, 0, 0, time.UTC),
-			elapsedMs:    1234,
-			adapter:      "thinking-disabled",
-			result: &llm.FingerprintData{
-				Protocol:       "one-token/v1",
-				Model:          "legacy-model",
-				SamplesPerCell: 15,
-				SplitHalfJSD:   &split,
-				Cells:          map[string]llm.FingerprintCellDist{"random-color:en": {ValidCount: 15, Counts: map[string]int{"blue": 15}}},
-			},
-		},
-	}
-	rec := do(t, deps, http.MethodGet, "/api/v1/fingerprint/runs", "")
-	var runs fingerprintRunsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &runs); err != nil || !runs.OK {
-		t.Fatalf("runs 解析失败: %s", rec.Body.String())
-	}
-	if len(runs.Runs) != 1 || runs.Runs[0].ID != "fp-legacy-1" {
-		t.Fatalf("回填后 runs 不符: %s", rec.Body.String())
-	}
-	if _, err := os.Stat(filepath.Join(root, "fingerprints", "runs", "fp-legacy-1.json")); err != nil {
-		t.Fatalf("回填文件不存在: %v", err)
-	}
-	// 再拉一次不重复 / 不报错
-	rec = do(t, deps, http.MethodGet, "/api/v1/fingerprint/runs", "")
-	if strings.Count(rec.Body.String(), `"id":"fp-legacy-1"`) != 1 {
-		t.Fatalf("二次读取出现重复: %s", rec.Body.String())
 	}
 }

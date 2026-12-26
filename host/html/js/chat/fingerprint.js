@@ -1,23 +1,21 @@
 // ═══════════════════════════════════════════
-// chat/fingerprint.js —— 模型指纹按钮 + 面板（侧翼件 · 2026-12-26）
+// chat/fingerprint.js —— 模型指纹按钮 + 面板（侧翼件 · 2026-12-26 · Dubias 换测试方式）
 //
 // 定位：左预留带第三枚按钮 #chatFingerprint（展开思考下、工具包上）的唯一实现处。
-//       点击弹出面板 #chatFpPanel：端点 / 模型 / 档位 → 跑指纹（单 token 输出分布，arXiv:2607.10252）。
-// 数据源：GET  /api/v1/fingerprint/options          选项（端点池 / 公开参照 / 预设）
-//         POST /api/v1/fingerprint/run              开任务 {configId, model, preset, cat} → {runId, total}
+//       点击弹出面板 #chatFpPanel：端点 / 模型 → 跑一轮 Dubias 整数序列指纹（lm.ikale.io · MIT）。
+//       每轮 3 道挑战（每道 292–332 个 1–355 整数 · 11 语种随机）→ 3 道有效才出闭集概率排序。
+// 数据源：GET  /api/v1/fingerprint/options          选项（端点池 / 方法 / 参考库）
+//         POST /api/v1/fingerprint/run              开任务 {configId, model, cat} → {runId, total}
 //         GET  /api/v1/fingerprint/runs             已进行过的测试记录（持久化 · 全局共享 · 最新在前）
 //         GET  /api/v1/fingerprint/run?id=          轮询（state / done / total / errors / result）
 //         POST /api/v1/fingerprint/cancel           {id} 取消
-//         POST /api/v1/fingerprint/compare          {id, ref} → meanJsd / verdict / cells（ref = 公开参照）
-//         POST /api/v1/fingerprint/match            {id} → 与全部公开参照比对 · 最接近前 5（不存本地参照）
-// 边界：只渲染与投递，不本地算分——判决 / JSD 归后端（单点真相源）。
+// 边界：只渲染与投递，不本地算分——排名 / 概率归后端（Dubias SDK · 单点真相源）。
 // ═══════════════════════════════════════════
 
 var fpState = {
     loaded: false,
     endpoints: [],
-    refs: [],
-    presets: [],
+    method: null,
     runs: [],
     runsLoaded: false,
     runId: '',
@@ -25,9 +23,6 @@ var fpState = {
     running: false,
     result: null,
     resultMeta: null,
-    lastCompare: null,
-    matches: [],
-    matchId: '',
     lastError: ''
 };
 
@@ -61,16 +56,31 @@ function fpFmtTime(iso) {
         + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
 }
 
+/// 判定（decision）中文。
+function fpDecisionText(decision) {
+    if (decision === 'scored') { return 'SCORED · 闭集概率排序'; }
+    if (decision === 'partial') { return 'PARTIAL · 部分排序（不满 3 道 · 无置信度）'; }
+    if (decision === 'unscorable') { return 'UNSCORABLE · 无有效回答'; }
+    if (decision === 'not_model') { return 'NOT_MODEL · 不像语言模型的数字序列'; }
+    return decision || '—';
+}
+
+/// 概率 → 百分数字符串。
+function fpProbText(p) {
+    if (p === null || p === undefined || isNaN(Number(p))) { return ''; }
+    return (Number(p) * 100).toFixed(1) + '%';
+}
+
 /// 一次测试记录的摘要行（「最后一次测试」/ 历史列表共用）。
 function fpRunSummaryText(run) {
     var parts = [];
     if (run.startedAt) { parts.push(fpFmtTime(run.startedAt)); }
     if (run.model) { parts.push(run.model); }
-    if (run.preset) { parts.push(run.preset); }
-    parts.push((run.done || 0) + '/' + (run.total || 0) + ' 样本');
+    parts.push((run.done || 0) + '/' + (run.total || 0) + ' 道');
     if (run.state === 'done') {
-        if (run.splitHalfJsd !== null && run.splitHalfJsd !== undefined) {
-            parts.push('分半 ' + Number(run.splitHalfJsd).toFixed(3));
+        if (run.prediction) { parts.push('→ ' + (run.predictionName || run.prediction)); }
+        if (run.probability !== null && run.probability !== undefined) {
+            parts.push(fpProbText(run.probability));
         }
     } else {
         parts.push(run.state === 'canceled' ? '已取消' : '失败');
@@ -107,7 +117,7 @@ function fpRenderRuns() {
     box.appendChild(fpNode('div', 'ch-fp-runs-head', '最后一次测试（共 ' + runs.length + ' 条记录 · 全局共享）'));
     var lastRow = fpNode('div', 'ch-fp-run-last' + (fpState.runId === last.id ? ' ch-fp-run-cur' : ''),
         fpRunSummaryText(last));
-    lastRow.title = (last.endpoint ? '端点：' + last.endpoint + ' · ' : '') + 'id：' + last.id + '（点击载入该记录的逐格数据）';
+    lastRow.title = (last.endpoint ? '端点：' + last.endpoint + ' · ' : '') + 'id：' + last.id + '（点击载入该记录的结果）';
     lastRow.addEventListener('click', function () { fpLoadRun(last.id); });
     box.appendChild(lastRow);
     for (var i = 0; i < runs.length; i++) {
@@ -122,7 +132,7 @@ function fpRenderRuns() {
     }
 }
 
-/// 载入一条历史记录（GET /api/v1/fingerprint/run?id=）→ 结果区（可对比 / 存参照 / 逐格看）。
+/// 载入一条历史记录（GET /api/v1/fingerprint/run?id=）→ 结果区。
 function fpLoadRun(id) {
     if (!id) { return; }
     fpSetProgress('载入记录 ' + id + '…');
@@ -134,15 +144,14 @@ function fpLoadRun(id) {
                 return;
             }
             if (d.state !== 'done' || !d.result) {
-                fpSetProgress('该记录无指纹数据（' + (d.state || '?') + '）');
+                fpSetProgress('该记录无指纹结果（' + (d.state || '?') + '）');
                 return;
             }
             fpState.runId = d.id;
             fpState.result = d.result;
             fpState.resultMeta = d;
-            fpState.lastCompare = null;
             fpSetProgress('已载入 ' + fpFmtTime(d.startedAt) + ' 的记录 · ' + (d.model || '') + ' · '
-                + (d.total || 0) + ' 样本 · ' + ((d.elapsedMs || 0) / 1000).toFixed(1) + 's');
+                + (d.total || 0) + ' 道 · ' + ((d.elapsedMs || 0) / 1000).toFixed(1) + 's');
             fpRenderResult();
             fpRenderRuns();
         })
@@ -165,7 +174,7 @@ function fpEndpointOf(configId) {
     return null;
 }
 
-/// 渲染端点 / 预设下拉（参照下拉在结果区按需重建）。
+/// 渲染端点下拉（默认选 isDefault 端点）。
 function fpRenderOptions() {
     var epSel = document.getElementById('fpEndpoint');
     if (epSel) {
@@ -177,6 +186,7 @@ function fpRenderOptions() {
             var label = (ep.displayName || ep.apiConfigId);
             if (ep.isDefault) { label += ' · 默认'; }
             if (ep.defaultModel) { label += ' · ' + ep.defaultModel; }
+            if (!ep.hasKey) { label += ' · 无密钥'; }
             opt.textContent = label;
             epSel.appendChild(opt);
         }
@@ -185,17 +195,6 @@ function fpRenderOptions() {
             empty.value = '';
             empty.textContent = '（端点池为空——先在管理面板配置）';
             epSel.appendChild(empty);
-        }
-    }
-    var presetSel = document.getElementById('fpPreset');
-    if (presetSel) {
-        presetSel.textContent = '';
-        for (var j = 0; j < fpState.presets.length; j++) {
-            var ps = fpState.presets[j];
-            var pOpt = document.createElement('option');
-            pOpt.value = ps.id;
-            pOpt.textContent = (ps.name || ps.id) + '（' + ps.cells + ' 格 × ' + ps.samplesPerCell + ' = ' + ps.total + ' 次）';
-            presetSel.appendChild(pOpt);
         }
     }
     // 默认选中 isDefault 端点（清单按身份排序，首项不是默认项）
@@ -211,6 +210,26 @@ function fpRenderOptions() {
     }
 }
 
+/// 方法 / 参考库信息行（#fpMethod）。
+function fpRenderMethod() {
+    var node = document.getElementById('fpMethod');
+    if (!node) { return; }
+    var m = fpState.method || {};
+    node.className = 'ch-fp-hint';
+    if (!m.protocol) { node.textContent = ''; return; }
+    if (!m.dataReady) {
+        node.className = 'ch-fp-hint ch-fp-err';
+        node.textContent = '⚠ 参考库未就位' + (m.dataError ? '：' + m.dataError : '')
+            + (m.dataDir ? '（' + m.dataDir + '）' : '');
+        return;
+    }
+    var parts = ['协议 ' + m.protocol];
+    if (m.modelCount) { parts.push('参考库 ' + m.modelCount + ' 模型'); }
+    if (m.dataBuiltAt) { parts.push('built ' + String(m.dataBuiltAt).slice(0, 10)); }
+    parts.push('每轮 ' + (m.challenges || 3) + ' 道挑战');
+    node.textContent = parts.join(' · ');
+}
+
 /// 读选项——GET /api/v1/fingerprint/options。
 function fpRefreshOptions() {
     fetch('/api/v1/fingerprint/options')
@@ -221,10 +240,10 @@ function fpRefreshOptions() {
                 return;
             }
             fpState.endpoints = d.endpoints || [];
-            fpState.refs = d.refs || [];
-            fpState.presets = d.presets || [];
+            fpState.method = d.method || null;
             fpState.loaded = true;
             fpRenderOptions();
+            fpRenderMethod();
         })
         .catch(function (e) {
             if (typeof warn === 'function') { warn('模型指纹选项读取失败', e); }
@@ -276,8 +295,6 @@ function fingerprintRun() {
     var configId = epSel ? epSel.value : '';
     var modelInput = document.getElementById('fpModel');
     var model = modelInput ? modelInput.value.trim() : '';
-    var presetSel = document.getElementById('fpPreset');
-    var preset = presetSel ? presetSel.value : 'quick';
     if (!configId) {
         fpSetProgress('没有可用端点——先在管理面板配置 LLM API');
         return;
@@ -285,7 +302,6 @@ function fingerprintRun() {
     fpState.running = true;
     fpState.result = null;
     fpState.resultMeta = null;
-    fpState.lastCompare = null;
     fpSetRunButtons();
     fpSetProgress('提交中…');
     var resultBox = document.getElementById('fpResult');
@@ -293,7 +309,7 @@ function fingerprintRun() {
     fetch('/api/v1/fingerprint/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ configId: configId, model: model, preset: preset, cat: fpCatId() })
+        body: JSON.stringify({ configId: configId, model: model, cat: fpCatId() })
     }).then(function (r) { return r.json(); }).then(function (d) {
         if (!d || !d.ok) {
             fpState.running = false;
@@ -303,8 +319,8 @@ function fingerprintRun() {
             return;
         }
         fpState.runId = d.runId;
-        fpState.resultMeta = { model: d.model || model, preset: d.preset || preset };
-        fpSetProgress('采样 0 / ' + (d.total || '?') + '…');
+        fpState.resultMeta = { model: d.model || model };
+        fpSetProgress('推理中 0 / ' + (d.total || '?') + ' 道…');
         fpPollStart();
     }).catch(function (e) {
         fpState.running = false;
@@ -340,7 +356,7 @@ function fpPoll() {
                 return;
             }
             if (d.state === 'running') {
-                fpSetProgress('采样 ' + d.done + ' / ' + d.total
+                fpSetProgress('推理中 ' + d.done + ' / ' + d.total
                     + (d.errors ? '（错误 ' + d.errors + '）' : '')
                     + ' · ' + ((d.elapsedMs || 0) / 1000).toFixed(1) + 's');
                 return;
@@ -351,9 +367,9 @@ function fpPoll() {
             if (d.state === 'done') {
                 fpState.result = d.result || null;
                 fpState.resultMeta = d;
-                fpSetProgress('完成 ' + d.total + ' / ' + d.total
+                fpSetProgress('完成 ' + d.done + ' / ' + d.total + ' 道'
                     + (d.errors ? '（错误 ' + d.errors + '）' : '')
-                    + ' · ' + ((d.elapsedMs || 0) / 1000).toFixed(1) + 's' + (d.adapter ? ' · ' + d.adapter : ''));
+                    + ' · ' + ((d.elapsedMs || 0) / 1000).toFixed(1) + 's');
                 fpRenderResult();
                 fpRefreshRuns();
             } else {
@@ -380,151 +396,7 @@ function fingerprintCancel() {
     }).catch(function (e) { fpSetProgress('取消失败：' + e); });
 }
 
-/// 参照提示行。
-function fpSetRefHint(text, isErr) {
-    var node = document.getElementById('fpRefHint');
-    if (!node) { return; }
-    node.textContent = text || '';
-    node.className = isErr ? 'ch-fp-hint ch-fp-err' : 'ch-fp-hint';
-}
-
-/// 参照下拉 + 对比 / 删除按钮。
-function fpRenderRefs(preselect) {
-    var refSel = document.getElementById('fpRefSel');
-    if (refSel) {
-        refSel.textContent = '';
-        var none = document.createElement('option');
-        none.value = '';
-        none.textContent = '（选一个参照…）';
-        refSel.appendChild(none);
-        for (var i = 0; i < fpState.refs.length; i++) {
-            var ref = fpState.refs[i];
-            var opt = document.createElement('option');
-            opt.value = ref.name;
-            var prefix = '公开 · ';
-            opt.textContent = prefix + ref.name + '（' + ref.cellCount + ' 格）';
-            refSel.appendChild(opt);
-        }
-        if (preselect) { refSel.value = preselect; }
-    }
-}
-
-/// 对比——POST /api/v1/fingerprint/compare。
-function fingerprintCompare() {
-    var refSel = document.getElementById('fpRefSel');
-    var ref = refSel ? refSel.value : '';
-    if (!ref) { fpSetRefHint('先选一个参照', true); return; }
-    if (!fpState.runId || !fpState.result) { return; }
-    fpSetRefHint('对比中…', false);
-    fetch('/api/v1/fingerprint/compare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: fpState.runId, ref: ref })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-        if (!d || !d.ok) {
-            fpSetRefHint('对比失败：' + ((d && d.error) || ''), true);
-            return;
-        }
-        fpSetRefHint('', false);
-        fpRenderCompare(d);
-    }).catch(function (e) { fpSetRefHint('对比失败：' + e, true); });
-}
-
-/// 判词中文 / 颜色类。
-function fpVerdictText(verdict) {
-    if (verdict === 'match') { return 'MATCH · 指纹一致'; }
-    if (verdict === 'uncertain') { return 'UNCERTAIN · 临界'; }
-    if (verdict === 'mismatch') { return 'MISMATCH · 指纹不同'; }
-    if (verdict === 'insufficient') { return 'INSUFFICIENT · 可比格不足'; }
-    return verdict || '—';
-}
-
-/// 渲染对比结果。
-function fpRenderCompare(d) {
-    var out = document.getElementById('fpCmpOut');
-    if (!out) { return; }
-    out.textContent = '';
-    var head = fpNode('div', 'ch-fp-cmp-head');
-    var verdict = fpNode('span', 'ch-fp-verdict ch-fp-verdict-' + (d.verdict || 'unknown'), fpVerdictText(d.verdict));
-    head.appendChild(verdict);
-    var mean = (d.meanJsd === null || d.meanJsd === undefined) ? '—' : Number(d.meanJsd).toFixed(3);
-    head.appendChild(fpNode('span', 'ch-fp-mean', 'mean JSD ' + mean + ' · ' + (d.comparableCells || 0) + ' 格可比'));
-    out.appendChild(head);
-    out.appendChild(fpNode('div', 'ch-fp-hint',
-        '阈值：match ≤ ' + d.thresholds.match + ' · uncertain ≤ ' + d.thresholds.mismatch
-        + ' · 基线：同模型 ' + d.baselines.sameModelSelf
-        + ' / 跨供应商 ' + d.baselines.sameModelCrossProvider
-        + ' / 不同模型 ' + d.baselines.differentModel));
-    var cells = d.cells || [];
-    for (var i = 0; i < cells.length; i++) {
-        var c = cells[i];
-        var row = fpNode('div', 'ch-fp-cmp-row');
-        row.appendChild(fpNode('span', 'ch-fp-cmp-cell', c.cellId));
-        row.appendChild(fpNode('span', 'ch-fp-cmp-jsd', Number(c.jsd).toFixed(3)));
-        row.appendChild(fpNode('span', 'ch-fp-cmp-n', c.validA + ' vs ' + c.validB));
-        out.appendChild(row);
-    }
-    if (!cells.length) {
-        out.appendChild(fpNode('div', 'ch-fp-hint', '无可比格——该参照与本次指纹没有共同的有效格（≥10 有效样本）。'));
-    }
-}
-
-/// 匹配公开参照——POST /api/v1/fingerprint/match {id}（与全部公开参照比对 · 最接近前 5）。
-function fingerprintMatch() {
-    if (!fpState.runId || !fpState.result) { return; }
-    var rid = fpState.runId;
-    var out = document.getElementById('fpMatchOut');
-    if (out) { out.textContent = '匹配公开参照中…'; }
-    fetch('/api/v1/fingerprint/match', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: rid })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-        if (fpState.runId !== rid) { return; }
-        if (!d || !d.ok) {
-            if (out) { out.textContent = '匹配失败：' + ((d && d.error) || ''); }
-            return;
-        }
-        fpState.matchId = rid;
-        fpState.matches = d.matches || [];
-        fpRenderMatches(d);
-    }).catch(function (e) {
-        if (fpState.runId !== rid) { return; }
-        if (out) { out.textContent = '匹配失败：' + e; }
-    });
-}
-
-/// 渲染公开参照匹配列表（点一行 → 回填参照下拉并看逐格对比）。
-function fpRenderMatches(d) {
-    var out = document.getElementById('fpMatchOut');
-    if (!out) { return; }
-    out.textContent = '';
-    var list = (d && d.matches) || [];
-    out.appendChild(fpNode('div', 'ch-fp-hint',
-        '已比对 ' + ((d && d.total) || 0) + ' 个公开参照 · 可比 ' + ((d && d.candidates) || 0)
-        + ' 个 · 最接近前 ' + list.length));
-    if (!list.length) {
-        out.appendChild(fpNode('div', 'ch-fp-hint', '没有可比公开参照（可比格 < 4）'));
-        return;
-    }
-    for (var i = 0; i < list.length; i++) {
-        var m = list[i];
-        var row = fpNode('div', 'ch-fp-run-row',
-            (i + 1) + '. ' + m.ref + ' · mean JSD ' + Number(m.meanJsd).toFixed(3)
-            + ' · ' + fpVerdictText(m.verdict) + ' · ' + (m.comparableCells || 0) + ' 格');
-        row.title = '点击按该公开参照查看逐格对比';
-        (function (name) {
-            row.addEventListener('click', function () {
-                var sel = document.getElementById('fpRefSel');
-                if (sel) { sel.value = name; }
-                fingerprintCompare();
-            });
-        })(m.ref);
-        out.appendChild(row);
-    }
-}
-
-/// 渲染本次指纹结果（分布 + 自洽 + 公开参照匹配 / 对比）。
+/// 渲染本次指纹结果（决策 / 候选排名 / 逐道回答 / 序列形状）。
 function fpRenderResult() {
     var box = document.getElementById('fpResult');
     if (!box) { return; }
@@ -535,83 +407,86 @@ function fpRenderResult() {
 
     var summary = fpNode('div', 'ch-fp-summary');
     summary.appendChild(fpNode('div', 'ch-fp-sum-line',
-        (meta.model || result.model || '') + ' · ' + (meta.endpoint || '')
-        + ' · ' + (result.samplesPerCell || meta.samplesPerCell || '?') + ' 样本/格'));
-    var cells = result.cells || {};
-    var cellIds = Object.keys(cells);
-    var validTotal = 0;
-    var errorTotal = 0;
-    for (var i = 0; i < cellIds.length; i++) {
-        validTotal += Number(cells[cellIds[i]].validCount) || 0;
-        errorTotal += Number(cells[cellIds[i]].errorCount) || 0;
+        (meta.model || '') + (meta.endpoint ? ' · ' + meta.endpoint : '') + ' · ' + (result.protocol || '')));
+    var info = [];
+    info.push('有效回答 ' + (result.usedOutputs || 0) + '/3');
+    if (result.candidatesTotal) { info.push('参考库 ' + result.candidatesTotal + ' 模型'); }
+    if (result.dataBuiltAt) { info.push('built ' + String(result.dataBuiltAt).slice(0, 10)); }
+    summary.appendChild(fpNode('div', 'ch-fp-hint', info.join(' · ')));
+    var dec = fpNode('div', 'ch-fp-cmp-head');
+    dec.appendChild(fpNode('span', 'ch-fp-verdict ch-fp-verdict-' + (result.decision || 'unknown'),
+        fpDecisionText(result.decision)));
+    if (result.prediction) {
+        var pred = '首选 ' + (result.predictionName || result.prediction)
+            + (result.probability !== null && result.probability !== undefined ? ' · ' + fpProbText(result.probability) : '');
+        dec.appendChild(fpNode('span', 'ch-fp-mean', pred));
     }
-    summary.appendChild(fpNode('div', 'ch-fp-hint',
-        '格 ' + cellIds.length + ' · 有效样本 ' + validTotal + (errorTotal ? ' · 错误 ' + errorTotal : '')));
-    if (result.splitHalfJsd !== null && result.splitHalfJsd !== undefined) {
-        var self = Number(result.splitHalfJsd);
+    summary.appendChild(dec);
+    if (result.evidence && (result.evidence.label || result.evidence.reason)) {
         summary.appendChild(fpNode('div', 'ch-fp-hint',
-            '分半自洽 JSD ' + self.toFixed(3) + (self > 0.25 ? ' ⚠ 偏高（后端可能不稳定）' : '（同模型基线 ≈ 0.14）')));
-    } else {
-        summary.appendChild(fpNode('div', 'ch-fp-hint', '分半自洽：样本不足（每格需 ≥5 有效/半）'));
+            (result.evidence.label || '') + (result.evidence.reason ? ' — ' + result.evidence.reason : '')));
+    }
+    if (result.roundError) {
+        summary.appendChild(fpNode('div', 'ch-fp-hint ch-fp-err', result.roundError));
     }
     box.appendChild(summary);
 
-    // 公开参照区（匹配 + 按模型对比；不存本地参照 / 本地基线）
-    var cmpBox = fpNode('div', 'ch-fp-section');
-    cmpBox.appendChild(fpNode('div', 'ch-fp-sec-head', '公开参照（内置 172 模型 · 仅作指示性参考）'));
-    var matchOut = fpNode('div', 'ch-fp-cmp-out', '');
-    matchOut.id = 'fpMatchOut';
-    cmpBox.appendChild(matchOut);
-    var cmpRow = fpNode('div', 'ch-fp-compare-row');
-    var refSel = document.createElement('select');
-    refSel.id = 'fpRefSel';
-    refSel.className = 'ch-fp-input';
-    cmpRow.appendChild(refSel);
-    var cmpBtn = fpNode('button', 'ch-fp-btn', '对比');
-    cmpBtn.id = 'fpCompareBtn';
-    cmpBtn.addEventListener('click', fingerprintCompare);
-    cmpRow.appendChild(cmpBtn);
-    cmpBox.appendChild(cmpRow);
-    var refHint = fpNode('div', 'ch-fp-hint', '');
-    refHint.id = 'fpRefHint';
-    cmpBox.appendChild(refHint);
-    var cmpOut = fpNode('div', 'ch-fp-cmp-out', '');
-    cmpOut.id = 'fpCmpOut';
-    cmpBox.appendChild(cmpOut);
-    box.appendChild(cmpBox);
-    fpRenderRefs('');
-    if (fpState.runId) { fingerprintMatch(); }
-
-    // 逐格分布
-    var distBox = fpNode('div', 'ch-fp-section');
-    distBox.appendChild(fpNode('div', 'ch-fp-sec-head', '逐格分布（按有效样本序）'));
-    var ordered = cellIds.slice().sort(function (a, b) {
-        return (cells[b].validCount || 0) - (cells[a].validCount || 0);
-    });
-    for (var j = 0; j < ordered.length; j++) {
-        var cid = ordered[j];
-        var cell = cells[cid];
-        var row = fpNode('div', 'ch-fp-dist-row');
-        row.appendChild(fpNode('span', 'ch-fp-dist-cell', cid));
-        row.appendChild(fpNode('span', 'ch-fp-dist-n', (cell.validCount || 0) + ' 有效'
-            + (cell.invalidCount ? ' / ' + cell.invalidCount + ' 无效' : '')
-            + (cell.refusalCount ? ' / ' + cell.refusalCount + ' 拒答' : '')
-            + (cell.errorCount ? ' / ' + cell.errorCount + ' 错误' : '')));
-        // top 答案（最多 5 个）
-        var counts = cell.counts || {};
-        var pairs = [];
-        for (var key in counts) {
-            if (Object.prototype.hasOwnProperty.call(counts, key)) { pairs.push([key, counts[key]]); }
+    // 候选排名
+    var cands = result.candidates || [];
+    if (cands.length) {
+        var candBox = fpNode('div', 'ch-fp-section');
+        candBox.appendChild(fpNode('div', 'ch-fp-sec-head',
+            '候选排名（前 ' + cands.length + ' / ' + (result.candidatesTotal || cands.length) + ' · 按分数降序）'));
+        for (var i = 0; i < cands.length; i++) {
+            var c = cands[i];
+            var row = fpNode('div', 'ch-fp-cand-row' + (i === 0 ? ' ch-fp-run-cur' : ''));
+            row.appendChild(fpNode('span', 'ch-fp-cand-rank', (i + 1) + '.'));
+            row.appendChild(fpNode('span', 'ch-fp-cand-name',
+                (c.displayName || c.model || '') + (c.familyName ? ' · ' + c.familyName : '')));
+            var sc = 'score ' + Number(c.score).toFixed(3);
+            if (c.probability !== null && c.probability !== undefined) { sc += ' · ' + fpProbText(c.probability); }
+            row.appendChild(fpNode('span', 'ch-fp-cand-score', sc));
+            candBox.appendChild(row);
         }
-        pairs.sort(function (a, b) { return b[1] - a[1]; });
-        var top = [];
-        for (var k = 0; k < pairs.length && k < 5; k++) {
-            top.push(pairs[k][0] + ' ×' + pairs[k][1]);
-        }
-        row.appendChild(fpNode('span', 'ch-fp-dist-top', top.join('  ') || '—'));
-        distBox.appendChild(row);
+        box.appendChild(candBox);
     }
-    box.appendChild(distBox);
+
+    // 逐道回答
+    var samples = result.samples || [];
+    var diags = result.diagnostics || [];
+    if (samples.length) {
+        var sampleBox = fpNode('div', 'ch-fp-section');
+        sampleBox.appendChild(fpNode('div', 'ch-fp-sec-head', '逐道回答（' + samples.length + ' 道）'));
+        for (var j = 0; j < samples.length; j++) {
+            var s = samples[j];
+            var dg = diags[j] || null;
+            var parts = ['#' + ((s.index !== undefined ? s.index : j) + 1), s.state || '?'];
+            parts.push((s.count || 0) + '/' + (s.expectedCount || '?') + ' 数字');
+            if (dg) {
+                parts.push('解析 ' + (dg.parsedNumbers || 0) + '（门槛 ' + (dg.minimumNumbers || 0) + '）'
+                    + (dg.accepted === false ? ' ✗' : ''));
+            }
+            if (s.firstByteMs !== undefined && s.firstByteMs !== null) { parts.push(s.firstByteMs + 'ms'); }
+            if (s.responseModel) { parts.push(s.responseModel); }
+            if (s.error) { parts.push(s.error); }
+            sampleBox.appendChild(fpNode('div', 'ch-fp-dist-row' + (s.error ? ' ch-fp-err' : ''), parts.join(' · ')));
+        }
+        box.appendChild(sampleBox);
+    }
+
+    // 序列形状
+    if (result.sequence) {
+        var seqBox = fpNode('div', 'ch-fp-section');
+        seqBox.appendChild(fpNode('div', 'ch-fp-sec-head', '序列形状检查'));
+        seqBox.appendChild(fpNode('div', 'ch-fp-hint',
+            'lag-1 自相关 ' + Number(result.sequence.autocorrelation || 0).toFixed(3)
+            + ' · 相邻差 ≤20 占比 ' + (Number(result.sequence.smallStepShare || 0) * 100).toFixed(1) + '%'
+            + ' · ' + (result.sequence.modelLike ? '像语言模型 ✓' : '不像语言模型 ✗')));
+        box.appendChild(seqBox);
+    }
+
+    box.appendChild(fpNode('div', 'ch-fp-hint',
+        '闭集排名：只在参考库内比较，库外模型也会给出「最接近」候选——仅作参考，不作单独结论。'));
 }
 
 /// 接线——按钮点击开合 + 点外关闭 + Esc 关闭 + 与其它浮层互斥。

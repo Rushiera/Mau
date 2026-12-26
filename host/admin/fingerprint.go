@@ -1,19 +1,18 @@
 package admin
 
-// 模型指纹 HTTP 面——单 token 输出分布指纹（arXiv:2607.10252 · 参照 ToseaAI/llm-fingerprint-detector）。
+// 模型指纹 HTTP 面——Dubias 整数序列指纹（lm.ikale.io · Ikaleio/dubias · MIT）。
 //
 // 端点（对话页与主管理端口共用同一注册面 RegisterFingerprintRoutes）：
 //
-//	GET  /api/v1/fingerprint/options   端点池（只给掩码后信息）+ 公开参照清单（内置论文数据集 172 模型）+ 预设
-//	POST /api/v1/fingerprint/run       开一次采样任务 {configId? | cat?, model?, preset?} → {runId}
+//	GET  /api/v1/fingerprint/options   端点池（掩码后信息）+ 方法 / 参考库信息
+//	POST /api/v1/fingerprint/run       开一轮指纹（3 道挑战）{configId? | cat?, model?} → {runId, total}
 //	GET  /api/v1/fingerprint/runs      已进行过的测试记录（持久化 · 全局共享 · 最新在前）
-//	GET  /api/v1/fingerprint/run?id=   轮询任务（done / total / errors / state / result；内存过期 / 重启后从盘上记录读回）
+//	GET  /api/v1/fingerprint/run?id=   轮询（done / total / errors / state / result）
 //	POST /api/v1/fingerprint/cancel    {id} 取消
-//	POST /api/v1/fingerprint/compare   {id, ref} → meanJsd + verdict + 逐格 JSD（ref 仅取公开数据集）
-//	POST /api/v1/fingerprint/match     {id} → 与全部公开参照比对 · 最接近前 5（meanJsd 升序）
 //
-// 写面：只写 <DataRoot>/fingerprints/runs/*.json（只存测出来的数据）；不存本地参照 / 本地基线；端点池 / 配置零写。
-// 密钥：只从 LlmAPIStore.Secret 取，出站只进 Authorization 头；回执不含 key。
+// 写面：只写 <DataRoot>/fingerprints/runs/*.json；参考库只读 <DataRoot>/fingerprints/dubias/。
+// 端点池 / 配置零写。密钥：只从 LlmAPIStore.Secret 取，出站只进 Authorization 头；回执不含 key。
+// 旧 one-token/v1 记录（无 protocol 字段）留在盘上，但不再列出（换方法后不可比）。
 
 import (
 	"context"
@@ -33,6 +32,9 @@ import (
 	"cathome5/host/llm"
 )
 
+// fingerprintRunFn 是一轮指纹的执行器（测试注入 seam；生产 = llm.RunDubiasFingerprint）。
+var fingerprintRunFn = llm.RunDubiasFingerprint
+
 // fingerprintEndpointOption 是可选端点（不含密钥）。
 type fingerprintEndpointOption struct {
 	// APIConfigID 配置身份
@@ -51,24 +53,24 @@ type fingerprintEndpointOption struct {
 	HasKey bool `json:"hasKey"`
 }
 
-// fingerprintRefOption 是公开参照清单项（不含分布正文）。
-type fingerprintRefOption struct {
-	// Name 参照名（唯一键）
+// fingerprintMethodOption 是方法 / 参考库信息（替代旧 refs / presets）。
+type fingerprintMethodOption struct {
+	// Protocol 协议标识（dubias/v1）
+	Protocol string `json:"protocol"`
+	// Name 方法显示名
 	Name string `json:"name"`
-	// Model 模型名
-	Model string `json:"model"`
-	// Source bundled（公开数据集）
-	Source string `json:"source"`
-	// Protocol 采集协议
-	Protocol string `json:"protocol,omitempty"`
-	// CollectedAt 采集日期 / 时间
-	CollectedAt string `json:"collectedAt,omitempty"`
-	// CellCount 格数
-	CellCount int `json:"cellCount"`
-	// SamplesPerCell 每格样本数
-	SamplesPerCell int `json:"samplesPerCell,omitempty"`
-	// Note 说明
-	Note string `json:"note,omitempty"`
+	// DataReady 参考库在位且可解析
+	DataReady bool `json:"dataReady"`
+	// DataBuiltAt 参考库构建时刻
+	DataBuiltAt string `json:"dataBuiltAt,omitempty"`
+	// ModelCount 参考库模型数
+	ModelCount int `json:"modelCount,omitempty"`
+	// DataDir 参考库目录
+	DataDir string `json:"dataDir,omitempty"`
+	// DataError 参考库问题（缺件 / 解析失败）
+	DataError string `json:"dataError,omitempty"`
+	// Challenges 每轮挑战数
+	Challenges int `json:"challenges"`
 }
 
 // fingerprintOptionsResponse 是 GET /api/v1/fingerprint/options 的响应体。
@@ -77,10 +79,8 @@ type fingerprintOptionsResponse struct {
 	OK bool `json:"ok"`
 	// Endpoints 端点池（不含密钥）
 	Endpoints []fingerprintEndpointOption `json:"endpoints"`
-	// Refs 公开参照清单
-	Refs []fingerprintRefOption `json:"refs"`
-	// Presets 预设三档
-	Presets []llm.FingerprintPreset `json:"presets"`
+	// Method 方法 / 参考库信息
+	Method fingerprintMethodOption `json:"method"`
 }
 
 // fingerprintRunResponse 是 POST /api/v1/fingerprint/run 的响应体。
@@ -93,8 +93,6 @@ type fingerprintRunResponse struct {
 	Total int `json:"total"`
 	// Model 实际模型
 	Model string `json:"model"`
-	// Preset 预设
-	Preset string `json:"preset"`
 }
 
 // fingerprintRunView 是 GET /api/v1/fingerprint/run 的响应体。
@@ -117,56 +115,15 @@ type fingerprintRunView struct {
 	Model string `json:"model,omitempty"`
 	// Endpoint 端点显示名
 	Endpoint string `json:"endpoint,omitempty"`
-	// Preset 预设 id
-	Preset string `json:"preset,omitempty"`
 	// StartedAt 开始时间
 	StartedAt string `json:"startedAt,omitempty"`
 	// ElapsedMs 耗时
 	ElapsedMs int64 `json:"elapsedMs,omitempty"`
-	// Adapter 思考关闭适配器
-	Adapter string `json:"adapter,omitempty"`
-	// Result 完成的指纹数据
-	Result *llm.FingerprintData `json:"result,omitempty"`
+	// Result 完成的指纹结果
+	Result *llm.DubiasResult `json:"result,omitempty"`
 }
 
-// fingerprintCompareResponse 是 POST /api/v1/fingerprint/compare 的响应体。
-type fingerprintCompareResponse struct {
-	// OK 受理标志
-	OK bool `json:"ok"`
-	// Ref 参照名
-	Ref string `json:"ref"`
-	// RefSource bundled（公开数据集）
-	RefSource string `json:"refSource,omitempty"`
-	llm.FingerprintComparison
-}
-
-// fingerprintMatchItem 是一次公开参照匹配结果（按 meanJsd 升序取最接近）。
-type fingerprintMatchItem struct {
-	// Ref 参照名
-	Ref string `json:"ref"`
-	// Model 模型名
-	Model string `json:"model"`
-	// MeanJSD 平均 JSD
-	MeanJSD float64 `json:"meanJsd"`
-	// Verdict match | uncertain | mismatch
-	Verdict string `json:"verdict"`
-	// ComparableCells 可比格数
-	ComparableCells int `json:"comparableCells"`
-}
-
-// fingerprintMatchResponse 是 POST /api/v1/fingerprint/match 的响应体。
-type fingerprintMatchResponse struct {
-	// OK 受理标志
-	OK bool `json:"ok"`
-	// Total 公开参照总数
-	Total int `json:"total"`
-	// Candidates 有可比格的参照数
-	Candidates int `json:"candidates"`
-	// Matches 最接近的参照（meanJsd 升序 · 前 5）
-	Matches []fingerprintMatchItem `json:"matches"`
-}
-
-// fingerprintJob 是一次指纹采样任务（进程内表，1 小时过期）。
+// fingerprintJob 是一次指纹任务（进程内表，1 小时过期）。
 type fingerprintJob struct {
 	// mu 保护下面全部字段
 	mu sync.Mutex
@@ -188,22 +145,15 @@ type fingerprintJob struct {
 	endpointName string
 	// configID 端点配置 id（落盘记录用）
 	configID string
-	// preset 预设 id
-	preset string
 	// startedAt 开始时间
 	startedAt time.Time
 	// elapsedMs 完成耗时
 	elapsedMs int64
-	// adapter 思考关闭适配器
-	adapter string
 	// cancel 取消函数
 	cancel context.CancelFunc
-	// result 完成的指纹数据
-	result *llm.FingerprintData
+	// result 完成的指纹结果
+	result *llm.DubiasResult
 }
-
-// fingerprintMatchTop 公开参照匹配返回的最接近条数（meanJsd 升序）。
-const fingerprintMatchTop = 5
 
 // fingerprintRunKeep 是已进行过的测试记录保留上限（超出按写入时间删最旧）。
 const fingerprintRunKeep = 200
@@ -212,6 +162,8 @@ const fingerprintRunKeep = 200
 type fingerprintRunRecord struct {
 	// ID 任务 id
 	ID string `json:"id"`
+	// Protocol 协议标识（dubias/v1；旧记录为空）
+	Protocol string `json:"protocol,omitempty"`
 	// State done | error | canceled
 	State string `json:"state"`
 	// Model 模型名
@@ -220,8 +172,6 @@ type fingerprintRunRecord struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	// ConfigID 端点配置 id
 	ConfigID string `json:"configId,omitempty"`
-	// Preset 预设 id
-	Preset string `json:"preset,omitempty"`
 	// StartedAt 开始时间（RFC3339）
 	StartedAt string `json:"startedAt,omitempty"`
 	// FinishedAt 结束时间（RFC3339）
@@ -236,13 +186,11 @@ type fingerprintRunRecord struct {
 	Errors int `json:"errors"`
 	// Error 失败原因（state=error / canceled）
 	Error string `json:"error,omitempty"`
-	// Adapter 思考关闭适配器
-	Adapter string `json:"adapter,omitempty"`
-	// Result 完成的指纹数据
-	Result *llm.FingerprintData `json:"result,omitempty"`
+	// Result 完成的指纹结果
+	Result *llm.DubiasResult `json:"result,omitempty"`
 }
 
-// fingerprintRunSummary 是 GET /api/v1/fingerprint/runs 的列表项（不含逐格分布正文）。
+// fingerprintRunSummary 是 GET /api/v1/fingerprint/runs 的列表项（不含候选明细）。
 type fingerprintRunSummary struct {
 	// ID 任务 id
 	ID string `json:"id"`
@@ -252,8 +200,6 @@ type fingerprintRunSummary struct {
 	Model string `json:"model"`
 	// Endpoint 端点显示名
 	Endpoint string `json:"endpoint,omitempty"`
-	// Preset 预设 id
-	Preset string `json:"preset,omitempty"`
 	// StartedAt 开始时间（RFC3339）
 	StartedAt string `json:"startedAt,omitempty"`
 	// FinishedAt 结束时间（RFC3339）
@@ -268,14 +214,14 @@ type fingerprintRunSummary struct {
 	Errors int `json:"errors"`
 	// Error 失败原因
 	Error string `json:"error,omitempty"`
-	// Adapter 思考关闭适配器
-	Adapter string `json:"adapter,omitempty"`
-	// SplitHalfJSD 分半自洽 JSD
-	SplitHalfJSD *float64 `json:"splitHalfJsd,omitempty"`
-	// CellCount 格数
-	CellCount int `json:"cellCount,omitempty"`
-	// ValidSamples 有效样本合计
-	ValidSamples int `json:"validSamples,omitempty"`
+	// Decision 判定（scored / partial / unscorable / not_model）
+	Decision string `json:"decision,omitempty"`
+	// Prediction 首选模型
+	Prediction string `json:"prediction,omitempty"`
+	// PredictionName 首选显示名
+	PredictionName string `json:"predictionName,omitempty"`
+	// Probability 首选闭集概率
+	Probability *float64 `json:"probability,omitempty"`
 }
 
 // fingerprintRunsResponse 是 GET /api/v1/fingerprint/runs 的响应体。
@@ -308,6 +254,29 @@ func fingerprintRunFileSafe(id string) bool {
 	return true
 }
 
+// terminalRecordLocked 构造终态记录（调用方已持 j.mu；不改 job 状态）。
+func (j *fingerprintJob) terminalRecordLocked(state, errMsg string, result *llm.DubiasResult) fingerprintRunRecord {
+	rec := fingerprintRunRecord{
+		ID:        j.id,
+		Protocol:  llm.DubiasProtocol,
+		State:     state,
+		Model:     j.model,
+		Endpoint:  j.endpointName,
+		ConfigID:  j.configID,
+		StartedAt: j.startedAt.Format(time.RFC3339),
+		ElapsedMs: j.elapsedMs,
+		Done:      j.done,
+		Total:     j.total,
+		Errors:    j.errors,
+		Error:     errMsg,
+		Result:    result,
+	}
+	if !j.startedAt.IsZero() && j.elapsedMs > 0 {
+		rec.FinishedAt = j.startedAt.Add(time.Duration(j.elapsedMs) * time.Millisecond).Format(time.RFC3339)
+	}
+	return rec
+}
+
 // recordSnapshot 取终态快照（running / 空状态 = ok false）。
 func (j *fingerprintJob) recordSnapshot() (fingerprintRunRecord, bool) {
 	j.mu.Lock()
@@ -315,26 +284,7 @@ func (j *fingerprintJob) recordSnapshot() (fingerprintRunRecord, bool) {
 	if j.state == "" || j.state == "running" {
 		return fingerprintRunRecord{}, false
 	}
-	rec := fingerprintRunRecord{
-		ID:        j.id,
-		State:     j.state,
-		Model:     j.model,
-		Endpoint:  j.endpointName,
-		ConfigID:  j.configID,
-		Preset:    j.preset,
-		StartedAt: j.startedAt.Format(time.RFC3339),
-		ElapsedMs: j.elapsedMs,
-		Done:      j.done,
-		Total:     j.total,
-		Errors:    j.errors,
-		Error:     j.errMsg,
-		Adapter:   j.adapter,
-		Result:    j.result,
-	}
-	if !j.startedAt.IsZero() && j.elapsedMs > 0 {
-		rec.FinishedAt = j.startedAt.Add(time.Duration(j.elapsedMs) * time.Millisecond).Format(time.RFC3339)
-	}
-	return rec, true
+	return j.terminalRecordLocked(j.state, j.errMsg, j.result), true
 }
 
 // persistFingerprintRun 把一条测试记录原子落盘（tmp + rename）。
@@ -397,7 +347,7 @@ func (d *Deps) pruneFingerprintRuns(dir string) {
 	}
 }
 
-// loadFingerprintRuns 读全部已进行过的测试记录（最新在前；坏文件跳过并出声）。
+// loadFingerprintRuns 读全部已进行过的 Dubias 测试记录（最新在前；坏文件跳过并出声；旧协议记录跳过）。
 func (d *Deps) loadFingerprintRuns() []fingerprintRunRecord {
 	dir := d.fingerprintRunsDir()
 	if dir == "" {
@@ -422,6 +372,9 @@ func (d *Deps) loadFingerprintRuns() []fingerprintRunRecord {
 			d.log(2, "模型指纹记录解析失败: "+entry.Name())
 			continue
 		}
+		if rec.Protocol != llm.DubiasProtocol {
+			continue // 旧 one-token/v1 记录：留在盘上，换方法后不再列出
+		}
 		out = append(out, rec)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -435,7 +388,7 @@ func (d *Deps) loadFingerprintRuns() []fingerprintRunRecord {
 	return out
 }
 
-// loadFingerprintRunRecord 按 id 读一条持久记录（不存在 / 坏文件 = nil）。
+// loadFingerprintRunRecord 按 id 读一条持久记录（不存在 / 坏文件 / 旧协议 = nil）。
 func (d *Deps) loadFingerprintRunRecord(id string) *fingerprintRunRecord {
 	dir := d.fingerprintRunsDir()
 	if dir == "" || !fingerprintRunFileSafe(id) {
@@ -449,6 +402,9 @@ func (d *Deps) loadFingerprintRunRecord(id string) *fingerprintRunRecord {
 	if err := json.Unmarshal(raw, &rec); err != nil || rec.ID == "" {
 		return nil
 	}
+	if rec.Protocol != llm.DubiasProtocol {
+		return nil
+	}
 	return &rec
 }
 
@@ -459,7 +415,6 @@ func fingerprintRunSummaryOf(rec fingerprintRunRecord) fingerprintRunSummary {
 		State:      rec.State,
 		Model:      rec.Model,
 		Endpoint:   rec.Endpoint,
-		Preset:     rec.Preset,
 		StartedAt:  rec.StartedAt,
 		FinishedAt: rec.FinishedAt,
 		ElapsedMs:  rec.ElapsedMs,
@@ -467,14 +422,12 @@ func fingerprintRunSummaryOf(rec fingerprintRunRecord) fingerprintRunSummary {
 		Total:      rec.Total,
 		Errors:     rec.Errors,
 		Error:      rec.Error,
-		Adapter:    rec.Adapter,
 	}
 	if rec.Result != nil {
-		s.SplitHalfJSD = rec.Result.SplitHalfJSD
-		s.CellCount = len(rec.Result.Cells)
-		for _, cell := range rec.Result.Cells {
-			s.ValidSamples += cell.ValidCount
-		}
+		s.Decision = rec.Result.Decision
+		s.Prediction = rec.Result.Prediction
+		s.PredictionName = rec.Result.PredictionName
+		s.Probability = rec.Result.Probability
 	}
 	return s
 }
@@ -491,22 +444,9 @@ func fingerprintRunViewFromRecord(rec fingerprintRunRecord) fingerprintRunView {
 		Error:     rec.Error,
 		Model:     rec.Model,
 		Endpoint:  rec.Endpoint,
-		Preset:    rec.Preset,
 		StartedAt: rec.StartedAt,
 		ElapsedMs: rec.ElapsedMs,
-		Adapter:   rec.Adapter,
 		Result:    rec.Result,
-	}
-}
-
-// persistFingerprintJob 把内存任务终态落盘（失败出声，不打断任务主流程）。
-func (d *Deps) persistFingerprintJob(job *fingerprintJob) {
-	rec, ok := job.recordSnapshot()
-	if !ok {
-		return
-	}
-	if err := d.persistFingerprintRun(rec); err != nil {
-		d.log(2, "模型指纹记录落盘失败："+rec.ID+" — "+err.Error())
 	}
 }
 
@@ -547,45 +487,6 @@ func (d *Deps) handleFingerprintRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, fingerprintRunsResponse{OK: true, Runs: out})
 }
 
-// fingerprintRefByName 按名称取公开参照（内置数据集）。
-func (d *Deps) fingerprintRefByName(name string) (*llm.FingerprintRef, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, fmt.Errorf("参照名为空")
-	}
-	bundled, err := llm.BundledFingerprintRefs()
-	if err != nil {
-		return nil, err
-	}
-	for i := range bundled {
-		if bundled[i].Name == name {
-			copied := bundled[i]
-			return &copied, nil
-		}
-	}
-	return nil, fmt.Errorf("参照不存在: %s", name)
-}
-
-// fingerprintRefOptions 公开参照清单（内置论文数据集）。
-func (d *Deps) fingerprintRefOptions() []fingerprintRefOption {
-	out := make([]fingerprintRefOption, 0, 16)
-	if bundled, err := llm.BundledFingerprintRefs(); err == nil {
-		for _, ref := range bundled {
-			out = append(out, fingerprintRefOption{
-				Name:           ref.Name,
-				Model:          ref.Model,
-				Source:         "bundled",
-				Protocol:       ref.Protocol,
-				CollectedAt:    ref.CollectedAt,
-				CellCount:      len(ref.Cells),
-				SamplesPerCell: ref.SamplesPerCell,
-				Note:           ref.Note,
-			})
-		}
-	}
-	return out
-}
-
 // fingerprintJobByID 取任务（nil = 不存在）。
 func (d *Deps) fingerprintJobByID(id string) *fingerprintJob {
 	d.fingerprintMu.Lock()
@@ -612,6 +513,21 @@ func (d *Deps) fingerprintCatConfig(catKey string) *config.CatCfg {
 	return cfg
 }
 
+// fingerprintMethodInfo 组装方法 / 参考库信息。
+func (d *Deps) fingerprintMethodInfo() fingerprintMethodOption {
+	meta := llm.DubiasDataInfo(d.DataRoot)
+	return fingerprintMethodOption{
+		Protocol:    llm.DubiasProtocol,
+		Name:        llm.DubiasName,
+		DataReady:   meta.Ready,
+		DataBuiltAt: meta.BuiltAt,
+		ModelCount:  meta.ModelCount,
+		DataDir:     meta.DataDir,
+		DataError:   meta.Error,
+		Challenges:  llm.DubiasChallenges,
+	}
+}
+
 // handleFingerprintOptions 服务 GET /api/v1/fingerprint/options。
 func (d *Deps) handleFingerprintOptions(w http.ResponseWriter, r *http.Request) {
 	endpoints := make([]fingerprintEndpointOption, 0, 8)
@@ -632,8 +548,7 @@ func (d *Deps) handleFingerprintOptions(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, fingerprintOptionsResponse{
 		OK:        true,
 		Endpoints: endpoints,
-		Refs:      d.fingerprintRefOptions(),
-		Presets:   llm.FingerprintPresets(),
+		Method:    d.fingerprintMethodInfo(),
 	})
 }
 
@@ -650,16 +565,7 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 	}
 	configID := strings.TrimSpace(fieldString(fields, "configId"))
 	model := strings.TrimSpace(fieldString(fields, "model"))
-	preset := strings.TrimSpace(fieldString(fields, "preset"))
 	catKey := strings.TrimSpace(fieldString(fields, "cat"))
-	if preset == "" {
-		preset = "quick"
-	}
-	presetSpec, okPreset := llm.FingerprintPresetOf(preset)
-	if !okPreset {
-		writeErr(w, "未知预设: "+preset)
-		return
-	}
 
 	var found *config.LlmAPIConfig
 	if configID != "" {
@@ -707,14 +613,13 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "端点地址为空: "+found.DisplayName)
 		return
 	}
-
-	cells := llm.FingerprintPresetCells(preset)
-	if len(cells) == 0 {
-		writeErr(w, "预设无可用格: "+preset)
+	meta := llm.DubiasDataInfo(d.DataRoot)
+	if !meta.Ready {
+		writeErr(w, "Dubias 参考数据未就位——"+(meta.Error+" "+meta.DataDir))
 		return
 	}
-	total := len(cells) * presetSpec.SamplesPerCell
 
+	total := llm.DubiasChallenges
 	id := newFingerprintRunID()
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &fingerprintJob{
@@ -724,7 +629,6 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 		model:        model,
 		endpointName: found.DisplayName,
 		configID:     found.APIConfigID,
-		preset:       preset,
 		startedAt:    time.Now(),
 		cancel:       cancel,
 	}
@@ -737,6 +641,7 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 		existing.mu.Lock()
 		expired := existing.state != "running" && time.Since(existing.startedAt) > time.Hour
 		running := existing.state == "running"
+		existingID := existing.id
 		existing.mu.Unlock()
 		if expired {
 			delete(d.fingerprintJobs, key)
@@ -745,7 +650,7 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 		if running {
 			d.fingerprintMu.Unlock()
 			cancel()
-			writeErr(w, "已有指纹任务在跑（"+existing.id+"）——等它完成或取消后再开")
+			writeErr(w, "已有指纹任务在跑（"+existingID+"）——等它完成或取消后再开")
 			return
 		}
 	}
@@ -755,14 +660,15 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 	apiKey := d.LLMStore.Secret(found.APIConfigID)
 	endpoint := found.Endpoint
 	displayName := found.DisplayName
-	d.log(1, "模型指纹开始："+id+" · "+displayName+" · "+model+" · "+preset)
+	dataRoot := d.DataRoot
+	d.log(1, "模型指纹开始："+id+" · "+displayName+" · "+model+" · "+llm.DubiasProtocol)
 
 	go func() {
-		result, err := llm.RunFingerprint(ctx, llm.FingerprintRunOptions{
+		result, err := fingerprintRunFn(ctx, llm.DubiasRunOptions{
 			Endpoint: endpoint,
 			APIKey:   apiKey,
 			Model:    model,
-			Preset:   preset,
+			DataRoot: dataRoot,
 			OnProgress: func(done, total, errors int) {
 				job.mu.Lock()
 				job.done = done
@@ -774,29 +680,40 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 		job.mu.Lock()
 		job.elapsedMs = time.Since(job.startedAt).Milliseconds()
 		if err != nil {
+			outcome, msg := "error", err.Error()
 			if ctx.Err() != nil {
-				job.state = "canceled"
-				job.errMsg = "已取消"
-			} else {
-				job.state = "error"
-				job.errMsg = err.Error()
+				outcome, msg = "canceled", "已取消"
 			}
+			rec := job.terminalRecordLocked(outcome, msg, nil)
+			job.mu.Unlock()
+			// 先落盘再翻内存状态——客户端看到终态时盘上记录已就位
+			if perr := d.persistFingerprintRun(rec); perr != nil {
+				d.log(2, "模型指纹记录落盘失败："+rec.ID+" — "+perr.Error())
+			}
+			job.mu.Lock()
+			job.state, job.errMsg = outcome, msg
 			job.mu.Unlock()
 			d.log(2, "模型指纹失败："+id+" — "+err.Error())
-			d.persistFingerprintJob(job)
 			return
 		}
-		data := result.Data
-		job.result = &data
-		job.adapter = result.Adapter
-		job.state = "done"
+		job.result = result
 		job.done = job.total
+		rec := job.terminalRecordLocked("done", "", result)
 		job.mu.Unlock()
-		d.log(1, "模型指纹完成："+id+" · "+model+" · "+preset+" · "+fmt.Sprintf("%d ms", result.DurationMs))
-		d.persistFingerprintJob(job)
+		if perr := d.persistFingerprintRun(rec); perr != nil {
+			d.log(2, "模型指纹记录落盘失败："+rec.ID+" — "+perr.Error())
+		}
+		job.mu.Lock()
+		job.state = "done"
+		job.mu.Unlock()
+		decision := ""
+		if result != nil {
+			decision = result.Decision
+		}
+		d.log(1, "模型指纹完成："+id+" · "+model+" · "+decision+" · "+fmt.Sprintf("%d ms", rec.ElapsedMs))
 	}()
 
-	writeJSON(w, fingerprintRunResponse{OK: true, RunID: id, Total: total, Model: model, Preset: preset})
+	writeJSON(w, fingerprintRunResponse{OK: true, RunID: id, Total: total, Model: model})
 }
 
 // handleFingerprintRunGet 服务 GET /api/v1/fingerprint/run?id=<id>。
@@ -828,10 +745,8 @@ func (d *Deps) handleFingerprintRunGet(w http.ResponseWriter, r *http.Request) {
 		Error:     job.errMsg,
 		Model:     job.model,
 		Endpoint:  job.endpointName,
-		Preset:    job.preset,
 		StartedAt: job.startedAt.Format(time.RFC3339),
 		ElapsedMs: job.elapsedMs,
-		Adapter:   job.adapter,
 		Result:    job.result,
 	}
 	if job.state == "running" {
@@ -865,128 +780,11 @@ func (d *Deps) handleFingerprintCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, okResponse{OK: true})
 }
 
-// fingerprintResultByID 取一次任务已完成的指纹数据（内存优先 → 盘上记录兜底）。
-func (d *Deps) fingerprintResultByID(id string) (*llm.FingerprintData, error) {
-	if job := d.fingerprintJobByID(id); job != nil {
-		job.mu.Lock()
-		data := job.result
-		job.mu.Unlock()
-		if data == nil {
-			return nil, fmt.Errorf("任务未完成，无指纹可比较")
-		}
-		return data, nil
-	}
-	if rec := d.loadFingerprintRunRecord(id); rec != nil {
-		if rec.Result == nil {
-			return nil, fmt.Errorf("任务未完成，无指纹可比较")
-		}
-		return rec.Result, nil
-	}
-	return nil, fmt.Errorf("任务不存在或已过期: %s", id)
-}
-
-// handleFingerprintCompare 服务 POST /api/v1/fingerprint/compare {id, ref}。
-func (d *Deps) handleFingerprintCompare(w http.ResponseWriter, r *http.Request) {
-	fields, ok := readBodyFields(r)
-	if !ok {
-		writeErr(w, "body 非 JSON")
-		return
-	}
-	id := strings.TrimSpace(fieldString(fields, "id"))
-	refName := strings.TrimSpace(fieldString(fields, "ref"))
-	if id == "" || refName == "" {
-		writeErr(w, "缺 id 或 ref")
-		return
-	}
-	data, err := d.fingerprintResultByID(id)
-	if err != nil {
-		writeErr(w, err.Error())
-		return
-	}
-	ref, err := d.fingerprintRefByName(refName)
-	if err != nil {
-		writeErr(w, err.Error())
-		return
-	}
-	comparison := llm.CompareFingerprints(*data, llm.FingerprintData{
-		Protocol: ref.Protocol,
-		Model:    ref.Model,
-		Cells:    ref.Cells,
-	})
-	writeJSON(w, fingerprintCompareResponse{OK: true, Ref: ref.Name, RefSource: ref.Source, FingerprintComparison: comparison})
-}
-
-// handleFingerprintMatch 服务 POST /api/v1/fingerprint/match {id}——与全部公开参照比对，返回最接近前 5（meanJsd 升序）。
-func (d *Deps) handleFingerprintMatch(w http.ResponseWriter, r *http.Request) {
-	fields, ok := readBodyFields(r)
-	if !ok {
-		writeErr(w, "body 非 JSON")
-		return
-	}
-	id := strings.TrimSpace(fieldString(fields, "id"))
-	if id == "" {
-		writeErr(w, "缺 id")
-		return
-	}
-	data, err := d.fingerprintResultByID(id)
-	if err != nil {
-		writeErr(w, err.Error())
-		return
-	}
-	refs, err := llm.BundledFingerprintRefs()
-	if err != nil {
-		writeErr(w, "公开参照读取失败: "+err.Error())
-		return
-	}
-	type scoredMatch struct {
-		item fingerprintMatchItem
-		mean float64
-	}
-	items := make([]scoredMatch, 0, len(refs))
-	for _, ref := range refs {
-		cmp := llm.CompareFingerprints(*data, llm.FingerprintData{
-			Protocol: ref.Protocol,
-			Model:    ref.Model,
-			Cells:    ref.Cells,
-		})
-		if cmp.MeanJSD == nil || cmp.Verdict == "insufficient" {
-			continue
-		}
-		items = append(items, scoredMatch{
-			item: fingerprintMatchItem{
-				Ref:             ref.Name,
-				Model:           ref.Model,
-				MeanJSD:         *cmp.MeanJSD,
-				Verdict:         cmp.Verdict,
-				ComparableCells: cmp.ComparableCells,
-			},
-			mean: *cmp.MeanJSD,
-		})
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].mean == items[j].mean {
-			return items[i].item.Ref < items[j].item.Ref
-		}
-		return items[i].mean < items[j].mean
-	})
-	candidates := len(items)
-	if len(items) > fingerprintMatchTop {
-		items = items[:fingerprintMatchTop]
-	}
-	matches := make([]fingerprintMatchItem, 0, len(items))
-	for _, it := range items {
-		matches = append(matches, it.item)
-	}
-	writeJSON(w, fingerprintMatchResponse{OK: true, Total: len(refs), Candidates: candidates, Matches: matches})
-}
-
-// RegisterFingerprintRoutes 登记模型指纹七条端点（管理面与对话页共用）。
+// RegisterFingerprintRoutes 登记模型指纹五条端点（管理面与对话页共用）。
 func RegisterFingerprintRoutes(mux *http.ServeMux, d *Deps) {
 	mux.HandleFunc("GET /api/v1/fingerprint/options", d.handleFingerprintOptions)
 	mux.HandleFunc("POST /api/v1/fingerprint/run", d.handleFingerprintRun)
 	mux.HandleFunc("GET /api/v1/fingerprint/runs", d.handleFingerprintRuns)
 	mux.HandleFunc("GET /api/v1/fingerprint/run", d.handleFingerprintRunGet)
 	mux.HandleFunc("POST /api/v1/fingerprint/cancel", d.handleFingerprintCancel)
-	mux.HandleFunc("POST /api/v1/fingerprint/compare", d.handleFingerprintCompare)
-	mux.HandleFunc("POST /api/v1/fingerprint/match", d.handleFingerprintMatch)
 }
