@@ -88,7 +88,7 @@
 
     <!-- ═══ 模型指纹按钮（2026-12-26）——左预留带第三枚（展开思考下、工具包上）：
          Dubias 整数序列指纹（lm.ikale.io · Ikaleio/dubias · MIT）；
-         点击弹出面板 #chatFpPanel（端点 / 模型 → 跑 3 道挑战 → 排名）；逻辑归 js/chat/fingerprint.js ═══ -->
+         点击弹出面板 #chatFpPanel（运行模式列表 → 每个模式一个「跑」按钮）；逻辑归 js/chat/fingerprint.js ═══ -->
     <div id="chatFingerprint" class="ch-fingerprint" title="模型指纹——Dubias 整数序列指纹（lm.ikale.io）">
         <span id="chatFingerprintLabel">模型指纹</span>
     </div>
@@ -99,16 +99,8 @@
         </div>
         <div id="chatFpBody" class="ch-fp-body">
             <div id="fpRuns" class="ch-fp-runs"></div>
-            <div class="ch-fp-row">
-                <label class="ch-fp-label" for="fpEndpoint">端点</label>
-                <select id="fpEndpoint" class="ch-fp-input"></select>
-            </div>
-            <div class="ch-fp-row">
-                <label class="ch-fp-label" for="fpModel">模型</label>
-                <input id="fpModel" class="ch-fp-input" placeholder="默认取端点默认模型">
-            </div>
+            <div id="fpModes" class="ch-fp-modes"></div>
             <div class="ch-fp-row ch-fp-actions">
-                <button id="fpRun" class="ch-fp-btn">跑指纹</button>
                 <button id="fpCancel" class="ch-fp-btn" disabled>取消</button>
                 <span id="fpProgress" class="ch-fp-hint"></span>
             </div>

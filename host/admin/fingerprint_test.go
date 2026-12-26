@@ -316,3 +316,82 @@ func fpPollUntilDone(t *testing.T, deps *Deps, runID string) fingerprintRunView 
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestFingerprintRunByMode 验证：options.modes 列出运行模式；POST run {modeId} 按模式解析端点 + 模型 + 思考。
+func TestFingerprintRunByMode(t *testing.T) {
+	deps, root := newTestDeps(t)
+	saveMockEndpointConfig(t, deps)
+	seedDubiasMeta(t, root)
+	deps.LlmModeStore = config.LoadLlmModeStore(filepath.Join(root, "config", "llm-modes.json"))
+
+	const (
+		modeA = "11111111-1111-1111-1111-111111111111"
+		modeB = "22222222-2222-2222-2222-222222222222"
+	)
+	if err := deps.LlmModeStore.Save(config.LlmModeConfig{
+		SchemaVersion: 1, ModeID: modeA, EndpointName: "mock 端点", Model: "mode-a-model", Thinking: "max",
+	}); err != nil {
+		t.Fatalf("存模式 A 失败: %v", err)
+	}
+	if err := deps.LlmModeStore.Save(config.LlmModeConfig{
+		SchemaVersion: 1, ModeID: modeB, EndpointName: "不存在的端点", Model: "mode-b-model", Thinking: "low",
+	}); err != nil {
+		t.Fatalf("存模式 B 失败: %v", err)
+	}
+
+	// 1) options 列运行模式
+	rec := do(t, deps, http.MethodGet, "/api/v1/fingerprint/options", "")
+	var options fingerprintOptionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &options); err != nil {
+		t.Fatalf("options 解析失败: %v", err)
+	}
+	if len(options.Modes) != 2 {
+		t.Fatalf("options.modes 应 2 条: %s", rec.Body.String())
+	}
+	var gotA fingerprintModeOption
+	for _, m := range options.Modes {
+		if m.ModeID == modeA {
+			gotA = m
+		}
+	}
+	if gotA.Label != "mock 端点：mode-a-model：max" || !gotA.IsDefault || gotA.Thinking != "max" {
+		t.Fatalf("模式 A 选项不符: %+v", gotA)
+	}
+
+	// 2) 按 modeId 跑 → 执行器拿到模式解析出的模型 + 思考
+	var gotOpts llm.DubiasRunOptions
+	stubFingerprintRun(t, func(ctx context.Context, opt llm.DubiasRunOptions) (*llm.DubiasResult, error) {
+		gotOpts = opt
+		return fpCannedDubiasResult(), nil
+	})
+	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run", `{"modeId":"`+modeA+`"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("按模式 run 失败: %s", rec.Body.String())
+	}
+	var runResp fingerprintRunResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &runResp); err != nil {
+		t.Fatalf("run 回执解析失败: %v", err)
+	}
+	if runResp.Model != "mode-a-model" {
+		t.Errorf("run 模型应取模式模型: %+v", runResp)
+	}
+	view := fpPollUntilDone(t, deps, runResp.RunID)
+	if view.State != "done" {
+		t.Fatalf("按模式 run 未完成: %+v", view)
+	}
+	if gotOpts.Model != "mode-a-model" || gotOpts.Effort != "max" || gotOpts.Endpoint != "http://127.0.0.1:1/v1" {
+		t.Errorf("执行器入参不符: %+v", gotOpts)
+	}
+
+	// 3) 端点不在池 → 具名拒绝
+	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run", `{"modeId":"`+modeB+`"}`)
+	if !strings.Contains(rec.Body.String(), `"ok":false`) || !strings.Contains(rec.Body.String(), "不在 LLM API 池") {
+		t.Errorf("端点不在池应拒绝: %s", rec.Body.String())
+	}
+
+	// 4) 未知 modeId → 具名拒绝
+	rec = do(t, deps, http.MethodPost, "/api/v1/fingerprint/run", `{"modeId":"33333333-3333-3333-3333-333333333333"}`)
+	if !strings.Contains(rec.Body.String(), `"ok":false`) || !strings.Contains(rec.Body.String(), "运行模式不存在") {
+		t.Errorf("未知模式应拒绝: %s", rec.Body.String())
+	}
+}

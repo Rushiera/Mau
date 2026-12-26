@@ -65,7 +65,7 @@ function fpCannedResult() {
 beforeEach(() => {
     window.fingerprintPanelHide();
     window.fpState.loaded = false;
-    window.fpState.endpoints = [];
+    window.fpState.modes = [];
     window.fpState.method = null;
     window.fpState.runs = [];
     window.fpState.runsLoaded = false;
@@ -92,7 +92,7 @@ describe('模型指纹按钮与面板（Dubias）', () => {
         expect(packTop).toBeGreaterThan(fpTop);
     });
 
-    it('点按钮 → 面板显示 + 选项读取 + 端点 / 方法回填', async () => {
+    it('点按钮 → 面板显示 + 选项读取 + 运行模式列表（每模式一个运行按钮）', async () => {
         var calls = [];
         globalThis.fetch = async (url) => {
             calls.push(String(url));
@@ -104,6 +104,16 @@ describe('模型指纹按钮与面板（Dubias）', () => {
                             apiConfigId: 'cfg-1', displayName: 'mock 端点', defaultModel: 'mock-model',
                             isDefault: true, isBackup: false, hasKey: true
                         }],
+                        modes: [
+                            {
+                                modeId: 'mode-1', endpointName: 'Rushiera', model: 'high', thinking: 'max',
+                                label: 'Rushiera：high：max', isDefault: true, isBackup: false
+                            },
+                            {
+                                modeId: 'mode-2', endpointName: 'Rushiera', model: 'low', thinking: 'low',
+                                label: 'Rushiera：low：low', isDefault: false, isBackup: true
+                            }
+                        ],
                         method: {
                             protocol: 'dubias/v1', name: 'Dubias 整数序列指纹', dataReady: true,
                             dataBuiltAt: '2026-12-22T07:32:45.044Z', modelCount: 89, challenges: 3
@@ -118,13 +128,72 @@ describe('模型指纹按钮与面板（Dubias）', () => {
         await flushMicro();
         await flushMicro();
         expect(calls.some(function (u) { return u.indexOf('/api/v1/fingerprint/options') === 0; })).toBe(true);
-        expect(document.getElementById('fpEndpoint').options.length).toBe(1);
-        expect(document.getElementById('fpModel').value).toBe('mock-model');
+        // 端点 / 模型两个选择控件已移除
+        expect(document.getElementById('fpEndpoint')).toBeNull();
+        expect(document.getElementById('fpModel')).toBeNull();
+        expect(document.getElementById('fpRun')).toBeNull();
+        // 运行模式列表：每模式一行 + 一个「跑」按钮
+        var rows = document.querySelectorAll('#fpModes .ch-fp-mode-row');
+        expect(rows.length).toBe(2);
+        expect(rows[0].textContent).toContain('Rushiera：high：max');
+        expect(rows[0].textContent).toContain('默认');
+        expect(rows[1].textContent).toContain('Rushiera：low：low');
+        expect(rows[1].textContent).toContain('备用');
+        var btns = document.querySelectorAll('#fpModes .ch-fp-run-btn');
+        expect(btns.length).toBe(2);
+        expect(btns[0].getAttribute('data-mode-id')).toBe('mode-1');
         var methodText = document.getElementById('fpMethod').textContent;
         expect(methodText).toContain('dubias/v1');
         expect(methodText).toContain('89');
         expect(methodText).toContain('2026-12-22');
         expect(document.getElementById('fpPreset')).toBeNull();
+    });
+
+    it('点运行模式的「跑」→ POST modeId → 轮询完成 → 结果渲染', async () => {
+        var posts = [];
+        globalThis.fetch = async (url, init) => {
+            var u = String(url);
+            if (u.indexOf('/api/v1/fingerprint/options') === 0) {
+                return {
+                    json: async () => ({
+                        ok: true,
+                        modes: [
+                            { modeId: 'mode-1', endpointName: 'Rushiera', model: 'high', thinking: 'max', label: 'Rushiera：high：max', isDefault: true, isBackup: false },
+                            { modeId: 'mode-2', endpointName: 'Rushiera', model: 'low', thinking: 'low', label: 'Rushiera：low：low', isDefault: false, isBackup: true }
+                        ],
+                        method: { protocol: 'dubias/v1', dataReady: true, dataBuiltAt: '2026-12-22T07:32:45.044Z', modelCount: 89, challenges: 3 }
+                    })
+                };
+            }
+            if (u.indexOf('/api/v1/fingerprint/run') === 0 && init && init.method === 'POST') {
+                posts.push(JSON.parse(init.body));
+                return { json: async () => ({ ok: true, runId: 'fp-run-1', total: 3, model: 'high' }) };
+            }
+            if (u.indexOf('/api/v1/fingerprint/run?id=fp-run-1') === 0) {
+                return {
+                    json: async () => ({
+                        ok: true, id: 'fp-run-1', state: 'done', done: 3, total: 3, elapsedMs: 1234,
+                        model: 'high', endpoint: 'Rushiera', result: fpCannedResult()
+                    })
+                };
+            }
+            return { json: async () => ({ ok: true }) };
+        };
+        fpButton().click();
+        await flushMicro();
+        await flushMicro();
+        var btns = document.querySelectorAll('#fpModes .ch-fp-run-btn');
+        expect(btns.length).toBe(2);
+        btns[0].click();
+        await flushMicro();
+        await flushMicro();
+        await flushMicro();
+        await flushMicro();
+        expect(posts.length).toBe(1);
+        expect(posts[0].modeId).toBe('mode-1');
+        expect(document.getElementById('fpProgress').textContent).toContain('完成');
+        expect(document.getElementById('fpResult').textContent).toContain('SCORED');
+        expect(window.fpState.running).toBe(false);
     });
 
     it('参考库未就位 → #fpMethod 警告', async () => {

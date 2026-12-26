@@ -1030,14 +1030,16 @@ body.chat-imgbox-open { overflow: hidden; }
 .ch-fp-panel { width: 460px; }
 .ch-fp-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; }
 .ch-fp-row { display: flex; align-items: center; gap: 6px; }
-.ch-fp-label { flex: none; width: 34px; color: var(--ch-fg-muted); font-size: var(--ch-fs-tag); }
-.ch-fp-input { flex: 1; min-width: 0; background: var(--ch-bg-panel); border: 1px solid var(--ch-line); color: var(--ch-fg); padding: 3px 6px; font-family: inherit; font-size: var(--ch-fs-tag); border-radius: 4px; }
-.ch-fp-input:focus { outline: none; border-color: var(--ch-focus); }
 .ch-fp-actions { flex-wrap: wrap; }
 .ch-fp-btn { background: var(--ch-bg-raised); border: 1px solid var(--ch-line); color: var(--ch-fg-muted); padding: 3px 10px; cursor: pointer; font-family: inherit; font-size: var(--ch-fs-tag); border-radius: 4px; }
 .ch-fp-btn:hover:not(:disabled) { border-color: var(--ch-note-line-hover); color: var(--ch-note-fg-hover); }
 .ch-fp-btn:disabled { opacity: 0.45; cursor: default; }
-#fpRun { background: var(--ch-bg-accent); border-color: var(--ch-bg-accent); color: var(--ch-fg-inverse); }
+/* 运行模式列表（每个模式一行 + 一个「跑」按钮 · 2026-12-26 去掉端点 / 模型选择） */
+.ch-fp-modes { display: flex; flex-direction: column; gap: 3px; padding: 2px 0 6px; border-bottom: 1px solid var(--ch-line-faint); }
+.ch-fp-mode-row { display: flex; align-items: center; gap: 6px; font-size: var(--ch-fs-tag); }
+.ch-fp-mode-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ch-fg); }
+.ch-fp-mode-tag { flex: none; color: var(--ch-fg-weak); border: 1px solid var(--ch-line); border-radius: 3px; padding: 0 4px; font-size: var(--ch-fs-tag); }
+.ch-fp-run-btn { flex: none; background: var(--ch-bg-accent); border-color: var(--ch-bg-accent); color: var(--ch-fg-inverse); padding: 2px 8px; }
 .ch-fp-hint { color: var(--ch-fg-weak); font-size: var(--ch-fs-tag); }
 .ch-fp-err { color: var(--ch-warn); }
 .ch-fp-result { display: flex; flex-direction: column; gap: 6px; }

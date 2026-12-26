@@ -4,7 +4,7 @@ package admin
 //
 // 端点（对话页与主管理端口共用同一注册面 RegisterFingerprintRoutes）：
 //
-//	GET  /api/v1/fingerprint/options   端点池（掩码后信息）+ 方法 / 参考库信息
+//	GET  /api/v1/fingerprint/options   运行模式清单（端点名称 + 模型 + 思考）+ 方法 / 参考库信息
 //	POST /api/v1/fingerprint/run       开一轮指纹（3 道挑战）{configId? | cat?, model?} → {runId, total}
 //	GET  /api/v1/fingerprint/runs      已进行过的测试记录（持久化 · 全局共享 · 最新在前）
 //	GET  /api/v1/fingerprint/run?id=   轮询（done / total / errors / state / result）
@@ -53,6 +53,24 @@ type fingerprintEndpointOption struct {
 	HasKey bool `json:"hasKey"`
 }
 
+// fingerprintModeOption 是可选运行模式（端点名称 + 模型 + 思考 打包 · 每个模式一个「跑」入口）。
+type fingerprintModeOption struct {
+	// ModeID 模式身份
+	ModeID string `json:"modeId"`
+	// EndpointName 端点名称（LLM API 池 displayName）
+	EndpointName string `json:"endpointName"`
+	// Model 模型名
+	Model string `json:"model"`
+	// Thinking 思考强度（low / high / max）
+	Thinking string `json:"thinking"`
+	// Label 模式计划文本（端点名称：模型：思考）
+	Label string `json:"label"`
+	// IsDefault 默认模式标记
+	IsDefault bool `json:"isDefault"`
+	// IsBackup 备用模式标记
+	IsBackup bool `json:"isBackup"`
+}
+
 // fingerprintMethodOption 是方法 / 参考库信息（替代旧 refs / presets）。
 type fingerprintMethodOption struct {
 	// Protocol 协议标识（dubias/v1）
@@ -77,8 +95,10 @@ type fingerprintMethodOption struct {
 type fingerprintOptionsResponse struct {
 	// OK 受理标志
 	OK bool `json:"ok"`
-	// Endpoints 端点池（不含密钥）
+	// Endpoints 端点池（不含密钥 · 保留兼容）
 	Endpoints []fingerprintEndpointOption `json:"endpoints"`
+	// Modes 运行模式清单（端点名称 + 模型 + 思考——面板按模式逐个跑）
+	Modes []fingerprintModeOption `json:"modes"`
 	// Method 方法 / 参考库信息
 	Method fingerprintMethodOption `json:"method"`
 }
@@ -545,9 +565,25 @@ func (d *Deps) handleFingerprintOptions(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 	}
+	d.EnsureDefaultMode()
+	modes := make([]fingerprintModeOption, 0, 4)
+	if d.LlmModeStore != nil {
+		for _, mode := range d.LlmModeStore.Configs() {
+			modes = append(modes, fingerprintModeOption{
+				ModeID:       mode.ModeID,
+				EndpointName: mode.EndpointName,
+				Model:        mode.Model,
+				Thinking:     mode.Thinking,
+				Label:        mode.Label(),
+				IsDefault:    mode.IsDefault,
+				IsBackup:     mode.IsBackup,
+			})
+		}
+	}
 	writeJSON(w, fingerprintOptionsResponse{
 		OK:        true,
 		Endpoints: endpoints,
+		Modes:     modes,
 		Method:    d.fingerprintMethodInfo(),
 	})
 }
@@ -566,9 +602,33 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 	configID := strings.TrimSpace(fieldString(fields, "configId"))
 	model := strings.TrimSpace(fieldString(fields, "model"))
 	catKey := strings.TrimSpace(fieldString(fields, "cat"))
+	modeID := strings.TrimSpace(fieldString(fields, "modeId"))
 
 	var found *config.LlmAPIConfig
-	if configID != "" {
+	modeEffort := ""
+	if modeID != "" {
+		// 按运行模式跑：modeId → 模式（端点名称 + 模型 + 思考）→ 端点池按 displayName 解析
+		if d.LlmModeStore == nil {
+			writeErr(w, "运行模式池未绑定")
+			return
+		}
+		mode, exists := d.LlmModeStore.TryGet(modeID)
+		if !exists {
+			writeErr(w, "运行模式不存在: "+modeID)
+			return
+		}
+		cfg, exists := d.LLMStore.FindByDisplayName(mode.EndpointName)
+		if !exists {
+			writeErr(w, "运行模式的端点不在 LLM API 池: "+mode.EndpointName)
+			return
+		}
+		found = &cfg
+		configID = cfg.APIConfigID
+		if model == "" {
+			model = mode.Model
+		}
+		modeEffort = mode.Thinking
+	} else if configID != "" {
 		cfg, exists := d.LLMStore.TryGet(configID)
 		if !exists {
 			writeErr(w, "端点不存在: "+configID)
@@ -669,6 +729,7 @@ func (d *Deps) handleFingerprintRun(w http.ResponseWriter, r *http.Request) {
 			APIKey:   apiKey,
 			Model:    model,
 			DataRoot: dataRoot,
+			Effort:   modeEffort,
 			OnProgress: func(done, total, errors int) {
 				job.mu.Lock()
 				job.done = done

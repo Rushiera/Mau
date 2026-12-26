@@ -2,10 +2,10 @@
 // chat/fingerprint.js —— 模型指纹按钮 + 面板（侧翼件 · 2026-12-26 · Dubias 换测试方式）
 //
 // 定位：左预留带第三枚按钮 #chatFingerprint（展开思考下、工具包上）的唯一实现处。
-//       点击弹出面板 #chatFpPanel：端点 / 模型 → 跑一轮 Dubias 整数序列指纹（lm.ikale.io · MIT）。
+//       点击弹出面板 #chatFpPanel：运行模式列表（每个模式一行 + 一个「跑」按钮）→ 跑一轮 Dubias 整数序列指纹（lm.ikale.io · MIT）。
 //       每轮 3 道挑战（每道 292–332 个 1–355 整数 · 11 语种随机）→ 3 道有效才出闭集概率排序。
-// 数据源：GET  /api/v1/fingerprint/options          选项（端点池 / 方法 / 参考库）
-//         POST /api/v1/fingerprint/run              开任务 {configId, model, cat} → {runId, total}
+// 数据源：GET  /api/v1/fingerprint/options          选项（运行模式清单 / 方法 / 参考库）
+//         POST /api/v1/fingerprint/run              开任务 {modeId, cat} → {runId, total}
 //         GET  /api/v1/fingerprint/runs             已进行过的测试记录（持久化 · 全局共享 · 最新在前）
 //         GET  /api/v1/fingerprint/run?id=          轮询（state / done / total / errors / result）
 //         POST /api/v1/fingerprint/cancel           {id} 取消
@@ -14,7 +14,7 @@
 
 var fpState = {
     loaded: false,
-    endpoints: [],
+    modes: [],
     method: null,
     runs: [],
     runsLoaded: false,
@@ -158,55 +158,49 @@ function fpLoadRun(id) {
         .catch(function (e) { fpSetProgress('载入失败：' + e); });
 }
 
-/// 运行态 → 按钮可用性（跑 / 取消）。
+/// 运行态 → 按钮可用性（每个运行模式的「跑」+ 取消）。
 function fpSetRunButtons() {
-    var runBtn = document.getElementById('fpRun');
-    if (runBtn) { runBtn.disabled = fpState.running; }
+    var btns = document.querySelectorAll('#fpModes .ch-fp-run-btn');
+    for (var i = 0; i < btns.length; i++) { btns[i].disabled = fpState.running; }
     var cancelBtn = document.getElementById('fpCancel');
     if (cancelBtn) { cancelBtn.disabled = !fpState.running; }
 }
 
-/// 端点下拉当前项。
-function fpEndpointOf(configId) {
-    for (var i = 0; i < fpState.endpoints.length; i++) {
-        if (fpState.endpoints[i].apiConfigId === configId) { return fpState.endpoints[i]; }
+/// 按 modeId 找运行模式项。
+function fpModeOf(modeId) {
+    for (var i = 0; i < fpState.modes.length; i++) {
+        if (fpState.modes[i].modeId === modeId) { return fpState.modes[i]; }
     }
     return null;
 }
 
-/// 渲染端点下拉（默认选 isDefault 端点）。
-function fpRenderOptions() {
-    var epSel = document.getElementById('fpEndpoint');
-    if (epSel) {
-        epSel.textContent = '';
-        for (var i = 0; i < fpState.endpoints.length; i++) {
-            var ep = fpState.endpoints[i];
-            var opt = document.createElement('option');
-            opt.value = ep.apiConfigId;
-            var label = (ep.displayName || ep.apiConfigId);
-            if (ep.isDefault) { label += ' · 默认'; }
-            if (ep.defaultModel) { label += ' · ' + ep.defaultModel; }
-            if (!ep.hasKey) { label += ' · 无密钥'; }
-            opt.textContent = label;
-            epSel.appendChild(opt);
-        }
-        if (!fpState.endpoints.length) {
-            var empty = document.createElement('option');
-            empty.value = '';
-            empty.textContent = '（端点池为空——先在管理面板配置）';
-            epSel.appendChild(empty);
-        }
+/// 渲染运行模式列表——每个运行模式一行 + 一个「跑」按钮（不再选端点 / 模型）。
+function fpRenderModes() {
+    var box = document.getElementById('fpModes');
+    if (!box) { return; }
+    box.textContent = '';
+    var modes = fpState.modes || [];
+    if (!modes.length) {
+        box.appendChild(fpNode('div', 'ch-fp-hint', '（还没有运行模式——先在管理面板配置运行模式）'));
+        return;
     }
-    // 默认选中 isDefault 端点（清单按身份排序，首项不是默认项）
-    var defaultEp = null;
-    for (var k = 0; k < fpState.endpoints.length; k++) {
-        if (fpState.endpoints[k].isDefault) { defaultEp = fpState.endpoints[k]; break; }
-    }
-    if (!defaultEp && fpState.endpoints.length) { defaultEp = fpState.endpoints[0]; }
-    if (epSel && defaultEp) { epSel.value = defaultEp.apiConfigId; }
-    var modelInput = document.getElementById('fpModel');
-    if (modelInput && !modelInput.value && defaultEp && defaultEp.defaultModel) {
-        modelInput.value = defaultEp.defaultModel;
+    box.appendChild(fpNode('div', 'ch-fp-runs-head', '运行模式（每个模式直接跑一轮）'));
+    for (var i = 0; i < modes.length; i++) {
+        var mode = modes[i];
+        var row = fpNode('div', 'ch-fp-mode-row');
+        var label = mode.label || ((mode.endpointName || '') + '：' + (mode.model || '') + '：' + (mode.thinking || ''));
+        row.appendChild(fpNode('span', 'ch-fp-mode-label', label));
+        if (mode.isDefault) { row.appendChild(fpNode('span', 'ch-fp-mode-tag', '默认')); }
+        if (mode.isBackup) { row.appendChild(fpNode('span', 'ch-fp-mode-tag', '备用')); }
+        var btn = fpNode('button', 'ch-fp-btn ch-fp-run-btn', '跑');
+        btn.type = 'button';
+        btn.setAttribute('data-mode-id', mode.modeId || '');
+        btn.disabled = fpState.running;
+        (function (modeId) {
+            btn.addEventListener('click', function () { fingerprintRun(modeId); });
+        })(mode.modeId || '');
+        row.appendChild(btn);
+        box.appendChild(row);
     }
 }
 
@@ -239,10 +233,10 @@ function fpRefreshOptions() {
                 if (typeof warn === 'function') { warn('模型指纹选项读取失败', (d && d.error) || ''); }
                 return;
             }
-            fpState.endpoints = d.endpoints || [];
+            fpState.modes = d.modes || [];
             fpState.method = d.method || null;
             fpState.loaded = true;
-            fpRenderOptions();
+            fpRenderModes();
             fpRenderMethod();
         })
         .catch(function (e) {
@@ -268,7 +262,7 @@ function fingerprintPanelShow() {
     fingerprintPanelPlace();
     panel.style.display = 'block';
     head.classList.add('on');
-    if (!fpState.loaded) { fpRefreshOptions(); }
+    fpRefreshOptions();
     fpRefreshRuns();
 }
 
@@ -288,15 +282,12 @@ function fingerprintPanelToggle() {
     fingerprintPanelShow();
 }
 
-/// 跑指纹——POST /api/v1/fingerprint/run → 开始轮询。
-function fingerprintRun() {
+/// 跑指纹——POST /api/v1/fingerprint/run {modeId} → 开始轮询。
+function fingerprintRun(modeId) {
     if (fpState.running) { return; }
-    var epSel = document.getElementById('fpEndpoint');
-    var configId = epSel ? epSel.value : '';
-    var modelInput = document.getElementById('fpModel');
-    var model = modelInput ? modelInput.value.trim() : '';
-    if (!configId) {
-        fpSetProgress('没有可用端点——先在管理面板配置 LLM API');
+    var mode = modeId ? fpModeOf(modeId) : null;
+    if (!mode) {
+        fpSetProgress('没有可用运行模式——先在管理面板配置运行模式');
         return;
     }
     fpState.running = true;
@@ -309,7 +300,7 @@ function fingerprintRun() {
     fetch('/api/v1/fingerprint/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ configId: configId, model: model, cat: fpCatId() })
+        body: JSON.stringify({ modeId: modeId, cat: fpCatId() })
     }).then(function (r) { return r.json(); }).then(function (d) {
         if (!d || !d.ok) {
             fpState.running = false;
@@ -319,7 +310,7 @@ function fingerprintRun() {
             return;
         }
         fpState.runId = d.runId;
-        fpState.resultMeta = { model: d.model || model };
+        fpState.resultMeta = { model: d.model || mode.model, endpoint: mode.endpointName || '' };
         fpSetProgress('推理中 0 / ' + (d.total || '?') + ' 道…');
         fpPollStart();
     }).catch(function (e) {
@@ -516,18 +507,8 @@ function fingerprintBind() {
     var packHead = document.getElementById('chatToolPack');
     if (packHead) { packHead.addEventListener('click', fingerprintPanelHide); }
 
-    var runBtn = document.getElementById('fpRun');
-    if (runBtn) { runBtn.addEventListener('click', fingerprintRun); }
     var cancelBtn = document.getElementById('fpCancel');
     if (cancelBtn) { cancelBtn.addEventListener('click', fingerprintCancel); }
-    var epSel = document.getElementById('fpEndpoint');
-    if (epSel) {
-        epSel.addEventListener('change', function () {
-            var ep = fpEndpointOf(epSel.value);
-            var modelInput = document.getElementById('fpModel');
-            if (ep && modelInput && ep.defaultModel) { modelInput.value = ep.defaultModel; }
-        });
-    }
 }
 
 fingerprintBind();
