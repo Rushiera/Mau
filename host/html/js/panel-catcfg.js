@@ -1168,7 +1168,7 @@ if (tplProfileDelBtn) {
 loadTpl();
 loadTplProfiles();
 
-// [段] 受控根编辑面（M3d 体验轮——workspace roots 管理员面；重启生效；LLM 工具面只读）
+// [段] 受控根编辑面（M3d 体验轮——workspace roots 管理员面；保存后立即生效（不重启）；含受控根外地址申请渠道）
 var rootsList = [];
 
 function renderRoots() {
@@ -1218,7 +1218,7 @@ function renderRoots() {
             } else {
                 rm.onclick = function () {
                     // 移除确认——保存并重启后生效；未保存前可刷新页面恢复
-                    if (!window.confirm('移除受控根「' + rootsList[idx].id + '」？（保存并重启宿主后生效）')) { return; }
+                    if (!window.confirm('移除受控根「' + rootsList[idx].id + '」？（保存后立即生效）')) { return; }
                     rootsList.splice(idx, 1);
                     renderRoots();
                 };
@@ -1394,7 +1394,42 @@ function saveRoots() {
     })
         .then(function (r) { return r.json(); })
         .then(function (d) {
-            document.getElementById('rootsMsg').textContent = d.ok ? '已保存——重启宿主生效' : '保存失败: ' + (d.error || '');
+            document.getElementById('rootsMsg').textContent = d.ok ? '已保存——立即生效（不重启）' : '保存失败: ' + (d.error || '');
+        });
+}
+
+// 受控根外地址申请——登记后立即生效并填进受控根表（申请时提示最小化申请）
+function requestRoot() {
+    var msg = document.getElementById('rootReqMsg');
+    var path = document.getElementById('rootReqPath').value.trim();
+    if (path.length === 0) {
+        msg.textContent = '请填写绝对路径（受控根地址原则上最小化申请——只填必需的最小目录）';
+        return;
+    }
+    var payload = {
+        path: path,
+        note: document.getElementById('rootReqNote').value.trim(),
+        writable: document.getElementById('rootReqWritable').value === 'true'
+    };
+    msg.textContent = '提交申请…';
+    fetch('/api/v1/workspace/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            if (d.ok) {
+                msg.textContent = d.notice || '已登记并立即生效';
+                document.getElementById('rootReqPath').value = '';
+                document.getElementById('rootReqNote').value = '';
+                loadRoots();
+            } else {
+                msg.textContent = '申请失败: ' + (d.error || '');
+            }
+        })
+        .catch(function () {
+            msg.textContent = '申请请求失败——宿主未运行？';
         });
 }
 
@@ -1459,6 +1494,7 @@ function restartHost() {
 document.getElementById('rootsRestart').onclick = restartHost;
 
 document.getElementById('rootsSave').onclick = saveRoots;
+document.getElementById('rootReqBtn').onclick = requestRoot;
 loadRoots();
 
 // [R4 加载包] 猫级挂载勾选——池全量 allPacks；packs 当前已挂载；pack 工具按此授权

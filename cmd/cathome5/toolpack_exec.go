@@ -18,7 +18,7 @@ import (
 // 不同包互不可见；文件面复用本猫受控根表（同一份 enabledRoots 过滤结果）。
 func makePackToolExec(workspace *config.WorkspaceConfig, cfg *config.CatCfg, store *config.Store,
 	schema *config.Schema, llmStore *config.LlmAPIStore, catID string, client *llm.Client,
-	notify func(text string)) func(name, argsJSON string) (string, bool) {
+	notify func(text string), rootsLive *rootsLive) func(name, argsJSON string) (string, bool) {
 	if cfg == nil {
 		return nil
 	}
@@ -31,7 +31,14 @@ func makePackToolExec(workspace *config.WorkspaceConfig, cfg *config.CatCfg, sto
 	if workspace != nil {
 		svc = buildFileServiceFromRoots(config.FilterRoots(workspace.FSRoots(), cfg.EnabledRoots))
 		if svc != nil {
-			base = svc.Base
+			base = svc.BasePath()
+			// 根表热更新——受控根保存 / 受控根外地址登记后按同猫 enabledRoots 立即重算
+			if rootsLive != nil {
+				enabled := append([]string(nil), cfg.EnabledRoots...)
+				rootsLive.Add(func(roots []fs.Root) {
+					svc.SetRoots(config.FilterRoots(roots, enabled))
+				})
+			}
 		}
 	}
 	pwsh := func() string {

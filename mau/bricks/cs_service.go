@@ -57,8 +57,8 @@ const (
 
 // CsService 是 cs 桥的进程宿主——首次调用按需拉起，跨调用复用同一实例。
 type CsService struct {
-	// roots 受控根表（拉起点桥时拼 --root id=path；复用校验面）
-	roots []fs.Root
+	// roots 受控根表槽（拉起点桥时拼 --root id=path；复用校验面；热更新）
+	roots *fs.RootsSlot
 	// logf 日志出口（level 0=debug 1=info 2=warn 3=err；nil = 不出声）
 	logf func(level int, message string)
 
@@ -87,9 +87,27 @@ type CsService struct {
 // roots 取受控根全表（拉起点桥时逐根拼 --root id=path）；logf 日志出口可空。
 func NewCsService(roots []fs.Root, logf func(level int, message string)) *CsService {
 	return &CsService{
-		roots:  roots,
+		roots:  fs.NewRootsSlot(roots),
 		logf:   logf,
 		client: &http.Client{Transport: &http.Transport{Proxy: nil}},
+	}
+}
+
+// SetRoots 热替换受控根表（受控根保存 / 受控根外地址登记后立即生效）。
+//
+// 自管桥进程的根表在启动参数里——根表变了要杀旧进程，下次调用按新根表重拉；
+// 外部复用的桥实例不动（下次探活按根表不一致如实报错——不接管外部进程）。
+func (s *CsService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.roots.Replace(roots)
+	if s.cmd != nil {
+		s.killLocked()
+	} else {
+		s.ready = false
 	}
 }
 
@@ -220,8 +238,9 @@ func (s *CsService) probeHealthLocked() (csBridgeHealth, bool) {
 
 // checkRootsLocked 校验桥实例根表与当前根表一致——不一致按不可用报错（不杀外部进程）。
 func (s *CsService) checkRootsLocked(health csBridgeHealth) string {
-	want := make(map[string]string, len(s.roots))
-	for _, root := range s.roots {
+	roots := s.roots.Snapshot()
+	want := make(map[string]string, len(roots))
+	for _, root := range roots {
 		want[strings.ToLower(root.ID)] = csNormalizeRootPath(root.Path)
 	}
 	got := make(map[string]string, len(health.Roots))
@@ -317,9 +336,10 @@ func csBridgeExecutable() (string, string) {
 
 // launchLocked 拉起桥进程——参数 --port + 逐根 --root id=path。
 func (s *CsService) launchLocked(exe string) string {
-	args := make([]string, 0, 2+len(s.roots)*2)
+	roots := s.roots.Snapshot()
+	args := make([]string, 0, 2+len(roots)*2)
 	args = append(args, "--port", csBridgePort(s.baseURL))
-	for _, root := range s.roots {
+	for _, root := range roots {
 		args = append(args, "--root", root.ID+"="+root.Path)
 	}
 	cmd := exec.Command(exe, args...)

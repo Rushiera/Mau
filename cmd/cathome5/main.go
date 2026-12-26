@@ -28,6 +28,7 @@ import (
 	"cathome5/host/session"
 	"cathome5/host/toolpool"
 	"cathome5/mau/db"
+	"cathome5/mau/fs"
 )
 
 // version 是宿主版本（前端 __V__ cache-busting 用；C# 侧取程序集版本三段的等价物）。
@@ -126,7 +127,9 @@ func main() {
 
 	// [段5] workspace.json——受控根 + 注入清单
 	workspace := config.LoadWorkspace(filepath.Join(configDir, "workspace.json"), dataRoot)
-	sink.Add("S2", "受控根 | "+itoa(len(workspace.Roots))+" 根 / 注入 "+itoa(len(workspace.Inject))+" 条")
+	sink.Add("S2", "受控根 | "+itoa(len(workspace.RootsSnapshot()))+" 根 / 注入 "+itoa(len(workspace.Inject))+" 条")
+	// 受控根热更新扇出面（保存 / 受控根外地址登记后广播给各执行面——立即生效不重启）
+	rootsLive := &rootsLive{}
 
 	// [段6] 日志存储——运行目录四文件的三件（log_all / oa_all / err_all）
 	runDir := filepath.Join(dataRoot, "runs", time.Now().Format("20060102_150405"))
@@ -182,7 +185,7 @@ func main() {
 	for _, line := range sink.Drain() {
 		logs.Add("CatHome5", observe.LevelInfo, line, "BOOT", "", "", 0, 0, false)
 	}
-	logs.Add("CatHome5", observe.LevelInfo, "config.boot | schema="+syncResult.Outcome+" | 受控根 "+itoa(len(workspace.Roots))+" 根", "CONFIG", "", "", 0, 0, false)
+	logs.Add("CatHome5", observe.LevelInfo, "config.boot | schema="+syncResult.Outcome+" | 受控根 "+itoa(len(workspace.RootsSnapshot()))+" 根", "CONFIG", "", "", 0, 0, false)
 	logs.Add("CatHome5", observe.LevelInfo, "roots.boot | "+rootsAuditNote(workspace), "WORKSPACE", "", "", 0, 0, false)
 	// [段8b] 会话层接线——日志出口 + pending 落盘目录（Data/runtime；与 C# ConfigurePendingStore 同址）
 	session.Logf = func(module string, level int, message, category string) {
@@ -202,6 +205,7 @@ func main() {
 	env := observe.DepEnv{
 		ConfigGet: func(key string) string { return store.Resolve(schema, key).Value },
 		Roots:     toRootPaths(workspace),
+		RootsFn:   func() []observe.RootPath { return toRootPaths(workspace) },
 		RepoRoot:  repoRootOf(workspace),
 		Log: func(module string, level int, message, category string) {
 			logs.Add(module, level, message, category, "", "", 0, frame.Current(), false)
@@ -251,7 +255,7 @@ func main() {
 	config.SetActiveModeStore(modeStore)
 	delays := session.NewDelayQueue(filepath.Join(dataRoot, "runtime", "delays.json"))
 	delays.Load()
-	wiring := wireCatSession(dataRoot, workspace, toolsResult, schema, store, llmStore, modeStore, delays, "majordomo")
+	wiring := wireCatSession(dataRoot, workspace, toolsResult, schema, store, llmStore, modeStore, delays, rootsLive, "majordomo")
 	if llmStore.LastError() != "" {
 		wiring.Err = llmStore.LastError()
 	}
@@ -292,6 +296,48 @@ func main() {
 	}, &llmStreamAdapter{client: wiring.Client}, groupSvc, catFS)
 	logs.Add("CatHome5", observe.LevelInfo,
 		"toolset.boot | 组 "+itoa(len(toolRT.Groups))+" | 跳过 "+itoa(len(toolRT.Skipped)), "TOOL", "", "", 0, frame.Current(), false)
+	// [段9d-1b] 受控根热更新扇出登记——受控根保存 / 受控根外地址登记后广播全部持根表快照的执行面（立即生效）
+	if toolRT.FileService != nil {
+		rootsLive.Add(toolRT.FileService.SetRoots)
+	}
+	rootsLive.Add(func(roots []fs.Root) {
+		if toolRT.Git != nil {
+			toolRT.Git.SetRoots(roots)
+		}
+		if toolRT.Ts != nil {
+			toolRT.Ts.SetRoots(roots)
+		}
+		if toolRT.Proc != nil {
+			toolRT.Proc.SetRoots(roots)
+		}
+		if toolRT.Py != nil {
+			toolRT.Py.SetRoots(roots)
+		}
+		if toolRT.Go != nil {
+			toolRT.Go.SetRoots(roots)
+		}
+		if toolRT.Cs != nil {
+			toolRT.Cs.SetRoots(roots)
+		}
+		if toolRT.Mau != nil {
+			toolRT.Mau.SetRoots(roots)
+		}
+		if toolRT.WebFetch != nil && toolRT.FileService != nil && toolRT.FileService.BasePath() != "" {
+			toolRT.WebFetch.SetDownloadsDir(filepath.Join(toolRT.FileService.BasePath(), "tools", "Downloads"))
+		}
+		if toolRT.DBSvc != nil {
+			for _, root := range roots {
+				if strings.EqualFold(root.ID, "db") && root.Path != "" {
+					if err := toolRT.DBSvc.SetRoot(root.Path); err != nil {
+						logs.Add("CatHome5", observe.LevelWarn, "db 库根热更新失败："+err.Error(), "DB", "", "", 0, frame.Current(), false)
+					}
+					break
+				}
+			}
+		}
+		catFS.RebuildAll()
+		deps.Refresh()
+	})
 	// [段9d-0] 会话运行时后置接线——info db 段回填 / 工单面 / 轮末总结 / 播报 / 浏览器 / 图片注入路径
 	// （机制面先于会话可用；每猫装配共用同一接线函数——cat.start / 启动扫描补建会话时同样调用）
 	attachSessionRuntime(wiring, toolRT, store, schema, logs, frame)
@@ -312,7 +358,7 @@ func main() {
 		logs.Add("CatHome5", level, message, category, "", "", 0, frame.Current(), false)
 	}
 	cats.assemble = func(catID string) *sessionWiring {
-		catWiring := wireCatSession(dataRoot, workspace, toolsResult, schema, store, llmStore, modeStore, delays, catID)
+		catWiring := wireCatSession(dataRoot, workspace, toolsResult, schema, store, llmStore, modeStore, delays, rootsLive, catID)
 		if catWiring == nil || catWiring.Session == nil {
 			return catWiring
 		}
@@ -478,7 +524,7 @@ func main() {
 				if inst.session.Pending != nil {
 					inst.session.Pending.PostSystem(session.SysKindSystemAuto, text, "")
 				}
-			}))
+			}, rootsLive))
 			// 端点面实时——apiConfigId / reasoningEffort 经同步访问器切换（猫级覆盖，不改端点池）
 			if inst.wiring.Client != nil {
 				inst.wiring.Client.SetBinding(cfg.APIConfigID, cfg.ReasoningEffort)
@@ -500,6 +546,12 @@ func main() {
 		Dispatch: func(command string) bool {
 			return router.Handle(command)
 		},
+	}
+	// 受控根热更新回调——workspace 保存 / 受控根外地址申请登记后立即生效（不等重启）
+	adminDeps.ApplyWorkspace = func(entries []config.RootEntry) {
+		rootsLive.Apply(workspace.FSRoots())
+		logs.Add("CatHome5", observe.LevelInfo,
+			"roots.apply | 受控根热更新（立即生效，不重启）| "+rootsAuditNote(workspace), "WORKSPACE", "", "", 0, frame.Current(), false)
 	}
 	// 多猫寻址钩子（d-1c）——管理面 cat-config / cat-detail / 组列表成员面按 cat 取会话与运行态
 	adminDeps.SessionFor = cats.sessionByKey
@@ -1069,7 +1121,7 @@ func repoRootOf(workspace *config.WorkspaceConfig) string {
 	if workspace == nil {
 		return ""
 	}
-	for _, root := range workspace.Roots {
+	for _, root := range workspace.RootsSnapshot() {
 		if strings.EqualFold(root.ID, "mau") {
 			return root.Path
 		}
@@ -1138,8 +1190,9 @@ func toRootPaths(workspace *config.WorkspaceConfig) []observe.RootPath {
 	if workspace == nil {
 		return nil
 	}
-	out := make([]observe.RootPath, 0, len(workspace.Roots))
-	for _, root := range workspace.Roots {
+	snapshot := workspace.RootsSnapshot()
+	out := make([]observe.RootPath, 0, len(snapshot))
+	for _, root := range snapshot {
 		out = append(out, observe.RootPath{ID: root.ID, Path: root.Path, Writable: root.Writable})
 	}
 	return out
@@ -1147,13 +1200,17 @@ func toRootPaths(workspace *config.WorkspaceConfig) []observe.RootPath {
 
 // rootsAuditNote 受控根对账文本——生效根 + 同 path 多根检出。
 func rootsAuditNote(workspace *config.WorkspaceConfig) string {
-	if workspace == nil || len(workspace.Roots) == 0 {
+	if workspace == nil {
+		return "无受控根"
+	}
+	entries := workspace.RootsSnapshot()
+	if len(entries) == 0 {
 		return "无受控根"
 	}
 	var ids []string
 	seen := make(map[string]bool)
 	var conflicts []string
-	for _, root := range workspace.Roots {
+	for _, root := range entries {
 		ids = append(ids, root.ID+"="+root.Path)
 		key := strings.ToLower(root.Path)
 		if seen[key] {
@@ -1161,7 +1218,7 @@ func rootsAuditNote(workspace *config.WorkspaceConfig) string {
 		}
 		seen[key] = true
 	}
-	note := "生效 " + itoa(len(workspace.Roots)) + " 根：" + strings.Join(ids, " · ")
+	note := "生效 " + itoa(len(entries)) + " 根：" + strings.Join(ids, " · ")
 	if len(conflicts) > 0 {
 		note += " | 同 path 多根：" + strings.Join(conflicts, ", ")
 	}

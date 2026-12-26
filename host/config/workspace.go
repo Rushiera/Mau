@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,7 +36,7 @@ type InjectEntry struct {
 
 // WorkspaceConfig 是 workspace.json 的解析结果。
 type WorkspaceConfig struct {
-	// Roots 受控根列表（有序；首根为相对路径解析基准）
+	// Roots 受控根列表（有序；首根为相对路径解析基准）——运行期可变，读写走 wsMu（见 RootsSnapshot / ReplaceRoots）
 	Roots []RootEntry
 	// Inject 注入清单（有序）
 	Inject []InjectEntry
@@ -43,6 +44,33 @@ type WorkspaceConfig struct {
 	LoadWarnings []string
 	// LoadDegrades 加载降级——已在加载期自动处理的配置 / 环境问题（code|state|detail）
 	LoadDegrades []string
+	// wsMu 保护 Roots 的运行期热替换（受控根保存 / 申请登记后立即生效——读写经 RootsSnapshot / ReplaceRoots）
+	wsMu sync.RWMutex
+}
+
+// RootsSnapshot 返回当前受控根表的副本（热更新安全读——空表 / nil 收主返回 nil）。
+func (w *WorkspaceConfig) RootsSnapshot() []RootEntry {
+	if w == nil {
+		return nil
+	}
+	w.wsMu.RLock()
+	defer w.wsMu.RUnlock()
+	if len(w.Roots) == 0 {
+		return nil
+	}
+	out := make([]RootEntry, len(w.Roots))
+	copy(out, w.Roots)
+	return out
+}
+
+// ReplaceRoots 热替换受控根表（受控根保存 / 受控根外地址登记后立即生效）。
+func (w *WorkspaceConfig) ReplaceRoots(roots []RootEntry) {
+	if w == nil {
+		return
+	}
+	w.wsMu.Lock()
+	w.Roots = append([]RootEntry(nil), roots...)
+	w.wsMu.Unlock()
 }
 
 // workspaceFile 是 workspace.json 的磁盘形态。

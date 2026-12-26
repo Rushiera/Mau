@@ -67,6 +67,8 @@ type Deps struct {
 	Logf func(category string, level int, message string)
 	// Apply 每猫配置落盘后的运行时生效回调（授权面实时 / 注入面新会话；nil = 不生效）
 	Apply func(catKey string, cfg *config.CatCfg)
+	// ApplyWorkspace 受控根热更新回调（workspace 写面 / 受控根外地址申请登记成功后调用——立即生效；nil = 仅落盘）
+	ApplyWorkspace func(roots []config.RootEntry)
 	// Dispatch 会话指令投递口（session.new 重建等；nil = 不重建，只落盘新会话生效）
 	Dispatch func(command string) bool
 	// DispatchForCat 按猫会话指令投递口（多猫挂载的 session.new 重建用；nil = 不重建，只落盘）
@@ -125,6 +127,8 @@ func Register(mux *http.ServeMux, d *Deps) {
 	// [段5] 受控根编辑面——读面（弹层数据源）+ 写面（固定根 id 白名单 + 只改 path + 原子写）
 	mux.HandleFunc("GET /api/v1/workspace", d.handleWorkspaceGet)
 	mux.HandleFunc("POST /api/v1/workspace", d.handleWorkspacePost)
+	// [段5b] 受控根外地址受理渠道——登记即生效（立即填进配置页受控根；提示最小化申请）
+	mux.HandleFunc("POST /api/v1/workspace/request", d.handleWorkspaceRequest)
 	// [段7] 加载包池——池读 + 增改一体 + 删除
 	mux.HandleFunc("GET /api/v1/packs", d.handlePacksGet)
 	mux.HandleFunc("POST /api/v1/packs", d.handlePacksPost)
@@ -198,6 +202,8 @@ func RegisterChatPageRoutes(mux *http.ServeMux, d *Deps) {
 	mux.HandleFunc("POST /api/v1/llm-modes/backup", d.handleLlmModesBackup)
 	// 前文方案池（会话页运行模式小窗「基础挂载」下拉数据源——只读）
 	mux.HandleFunc("GET /api/v1/inject-profiles", d.handleInjectProfilesGet)
+	// 受控根外地址受理渠道（猫可在本猫对话端口上直接 POST 申请——登记即生效）
+	mux.HandleFunc("POST /api/v1/workspace/request", d.handleWorkspaceRequest)
 }
 
 // writeJSON 写 JSON 响应——关闭 HTML 转义（中文直出）、去尾换行（同 C# JsonUtil.Serialize 紧凑形态）。
@@ -380,7 +386,7 @@ func (d *Deps) allRoots() []rootItem {
 	if d.Workspace == nil {
 		return out
 	}
-	for _, root := range d.Workspace.Roots {
+	for _, root := range d.Workspace.RootsSnapshot() {
 		item := rootItem{ID: root.ID, Path: root.Path, Writable: root.Writable, Note: root.Note}
 		if def, ok := findFixedRoot(root.ID); ok {
 			item.Writable = def.Writable
@@ -582,11 +588,15 @@ func (d *Deps) validateToolNames(raw string) (string, []string) {
 // validateEnabledRoots 启用根校验——workspace 强制 + 全局池子集；非法 id 剔除、去重、保序。
 func (d *Deps) validateEnabledRoots(ids []string) (kept []string, removed []string, poolUnavailable bool) {
 	removed = []string{}
-	if d.Workspace == nil || len(d.Workspace.Roots) == 0 {
+	if d.Workspace == nil {
 		return []string{}, removed, true
 	}
-	pool := make([]string, 0, len(d.Workspace.Roots))
-	for _, root := range d.Workspace.Roots {
+	roots := d.Workspace.RootsSnapshot()
+	if len(roots) == 0 {
+		return []string{}, removed, true
+	}
+	pool := make([]string, 0, len(roots))
+	for _, root := range roots {
 		pool = append(pool, root.ID)
 	}
 	seen := make(map[string]bool, len(ids))

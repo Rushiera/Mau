@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
@@ -25,10 +26,117 @@ type Root struct {
 }
 
 // Service 是文件系统服务——持受控根表、相对路径基准与回收站落点。
+//
+// 热更新：EnableLive 后根表 / Base / RecycleRoot 走 live 槽（SetRoots 单点替换，并发安全）——
+// 受控根保存或受控根外地址登记后立即生效，不重启宿主。未 EnableLive 时读静态字段（单测 / 只读快照）。
 type Service struct {
 	Roots       []Root
 	Base        string // 相对路径基准（空 = 首根）
 	RecycleRoot string // 软删除回收目录（已解析绝对路径；空 = 未配置）
+
+	mu          sync.RWMutex
+	live        bool
+	liveRoots   []Root
+	liveBase    string
+	liveRecycle string
+}
+
+// EnableLive 启用热更新槽——把当前根表 / Base / RecycleRoot 拷入 live（SetRoots 生效面）。
+func (s *Service) EnableLive() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.live = true
+	s.liveRoots = append([]Root(nil), s.Roots...)
+	s.liveBase = s.Base
+	s.liveRecycle = s.RecycleRoot
+	s.mu.Unlock()
+}
+
+// SetRoots 热替换受控根表——重算 Base（workspace 根优先，其次首根）与 RecycleRoot（Base 下 tools/CatTemp/fs_recycle）。
+//
+// 启用热更新（EnableLive）时写 live 槽（读面即新）；否则写静态字段。
+func (s *Service) SetRoots(roots []Root) {
+	if s == nil {
+		return
+	}
+	copied := append([]Root(nil), roots...)
+	base := baseFromRoots(copied)
+	recycle := ""
+	if base != "" {
+		recycle = filepath.Join(base, "tools", "CatTemp", "fs_recycle")
+	}
+	s.mu.Lock()
+	if s.live {
+		s.liveRoots = copied
+		s.liveBase = base
+		s.liveRecycle = recycle
+	} else {
+		s.Roots = copied
+		s.Base = base
+		s.RecycleRoot = recycle
+	}
+	s.mu.Unlock()
+}
+
+// rootList 当前根表快照（live 启用取副本；否则静态 Roots）。
+func (s *Service) rootList() []Root {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	live := s.live
+	var out []Root
+	if live {
+		out = append([]Root(nil), s.liveRoots...)
+	}
+	s.mu.RUnlock()
+	if live {
+		return out
+	}
+	return s.Roots
+}
+
+// basePath 当前相对路径基准。
+func (s *Service) basePath() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	live, base := s.live, s.liveBase
+	s.mu.RUnlock()
+	if live {
+		return base
+	}
+	return s.Base
+}
+
+// recyclePath 当前回收站落点。
+func (s *Service) recyclePath() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	live, recycle := s.live, s.liveRecycle
+	s.mu.RUnlock()
+	if live {
+		return recycle
+	}
+	return s.RecycleRoot
+}
+
+// baseFromRoots 从根表推导相对基准（workspace 根优先；否则首根；空表 = 空串）。
+func baseFromRoots(roots []Root) string {
+	for _, root := range roots {
+		if strings.EqualFold(root.ID, "workspace") && root.Path != "" {
+			return normalizeRoot(root.Path)
+		}
+	}
+	if len(roots) > 0 && roots[0].Path != "" {
+		return normalizeRoot(roots[0].Path)
+	}
+	return ""
 }
 
 // ToolError 是对外错误——Name 用 .NET 异常类名，与 C# 回执逐字对齐。
@@ -73,11 +181,12 @@ func (s *Service) Resolve(path string, forWrite bool) (string, error) {
 
 // resolveOwned 展开 + 归属判定——最长前缀匹配（带分隔符边界）。
 func (s *Service) resolveOwned(path string) (full string, root Root, code, msg string, ok bool) {
-	full, root, code, msg, ok = s.expand(path)
+	roots := s.rootList()
+	full, root, code, msg, ok = s.expand(path, roots)
 	if !ok || full == "" {
 		return full, root, code, msg, ok
 	}
-	owner, found := s.findOwning(full)
+	owner, found := findOwning(roots, full)
 	if !found {
 		return full, Root{}, ErrOutOfScope, "路径超出受控根范围：" + full, false
 	}
@@ -92,13 +201,13 @@ func ResolveOwnedRoot(path string, roots []Root, basePath string) (full string, 
 	return (&Service{Roots: roots, Base: basePath}).resolveOwned(path)
 }
 
-// expand 形态判定 + 根 id 映射 + 绝对化。
-func (s *Service) expand(path string) (full string, root Root, code, msg string, ok bool) {
+// expand 形态判定 + 根 id 映射 + 绝对化（roots 为本次解析的根表快照）。
+func (s *Service) expand(path string, roots []Root) (full string, root Root, code, msg string, ok bool) {
 	if path == "" {
 		return "", Root{}, "", "", true
 	}
 	if sep := strings.Index(path, ":"); sep > 0 {
-		if hit, found := s.findByID(path[:sep]); found {
+		if hit, found := findByID(roots, path[:sep]); found {
 			abs, err := filepath.Abs(filepath.Join(hit.Path, path[sep+1:]))
 			if err != nil {
 				return "", Root{}, ErrBadPath, err.Error(), false
@@ -108,16 +217,16 @@ func (s *Service) expand(path string) (full string, root Root, code, msg string,
 		if isRootAddress(path) {
 			return "", Root{}, ErrUnknownID, "未知受控根 id: " + path[:sep], false
 		}
-	} else if sep <= 0 && len(s.Roots) > 0 {
-		if bare, found := s.findByID(path); found {
+	} else if sep <= 0 && len(roots) > 0 {
+		if bare, found := findByID(roots, path); found {
 			p := normalizeRoot(bare.Path)
 			return p, bare, "", "", true
 		}
 	}
 	// 普通路径——按基准绝对化
-	basis := s.Base
-	if basis == "" && len(s.Roots) > 0 {
-		basis = normalizeRoot(s.Roots[0].Path)
+	basis := s.basePath()
+	if basis == "" && len(roots) > 0 {
+		basis = normalizeRoot(roots[0].Path)
 	}
 	var abs string
 	var err error
@@ -133,8 +242,8 @@ func (s *Service) expand(path string) (full string, root Root, code, msg string,
 }
 
 // findByID 按 id 查根（大小写不敏感）。
-func (s *Service) findByID(id string) (Root, bool) {
-	for _, r := range s.Roots {
+func findByID(roots []Root, id string) (Root, bool) {
+	for _, r := range roots {
 		if r.ID != "" && strings.EqualFold(r.ID, id) {
 			return r, true
 		}
@@ -146,10 +255,10 @@ func (s *Service) findByID(id string) (Root, bool) {
 //
 // 卷根（`D:\`）自身以分隔符结尾：拼前缀时不再补第二个分隔符，否则
 // `D:\` 的根永远匹配不到 `D:\x`（判例：deps 探测以卷根构造临时根表，全部判越界）。
-func (s *Service) findOwning(full string) (Root, bool) {
+func findOwning(roots []Root, full string) (Root, bool) {
 	best := Root{}
 	bestLen := -1
-	for _, r := range s.Roots {
+	for _, r := range roots {
 		root := normalizeRoot(r.Path)
 		if root == "" {
 			continue

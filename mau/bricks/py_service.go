@@ -45,14 +45,16 @@ var pySkippedSegments = []string{
 
 // PyService 是 py 执行服务——短命脚本执行 + 常驻服务池。
 type PyService struct {
-	// roots 可写受控根（脚本 / 目录归属校验面；只收 writable=true）
-	roots []fs.Root
+	// roots 可写受控根槽（脚本 / 目录归属校验面；只收 writable=true；热更新）
+	roots *fs.RootsSlot
 	// cfg 配置读取（py.* 段；nil = 全部按未配置口径）
 	cfg func(key string) string
 	// values 落盘配置全量（首次出现序；nil = 无法枚举服务声明）
 	values func() [][2]string
 	// logf 日志出口（nil = 不出声）
 	logf func(level int, message string)
+	// dirMu 保护 defaultScanDir 热重算
+	dirMu sync.RWMutex
 	// defaultScanDir 默认脚本扫描面（mau 根下 tools；空 = 无 mau 根）
 	defaultScanDir string
 
@@ -67,25 +69,45 @@ type PyService struct {
 // roots 取受控根全表（只保留 writable 根——与 C# 构造同口径）；
 // cfg 读配置有效值；values 取落盘配置全量（Autostart 枚举 py.service.<name>.script 用）。
 func NewPyService(roots []fs.Root, cfg func(key string) string, values func() [][2]string, logf func(level int, message string)) *PyService {
-	writable := make([]fs.Root, 0, len(roots))
-	scanDir := ""
-	for _, root := range roots {
-		if !root.Writable || root.Path == "" {
-			continue
-		}
-		writable = append(writable, root)
-		if scanDir == "" && strings.EqualFold(root.ID, "mau") {
-			scanDir = filepath.Join(root.Path, "tools")
-		}
-	}
+	writable := fs.WritableOnly(roots)
 	return &PyService{
-		roots:          writable,
+		roots:          fs.NewRootsSlot(writable),
 		cfg:            cfg,
 		values:         values,
 		logf:           logf,
-		defaultScanDir: scanDir,
+		defaultScanDir: pyDefaultScanDir(writable),
 		servers:        map[string]*stdioHost{},
 	}
+}
+
+// SetRoots 热替换受控根表（只保留可写根；默认扫描目录一并重算——受控根保存后立即生效）。
+func (s *PyService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
+	}
+	writable := fs.WritableOnly(roots)
+	s.roots.Replace(writable)
+	scanDir := pyDefaultScanDir(writable)
+	s.dirMu.Lock()
+	s.defaultScanDir = scanDir
+	s.dirMu.Unlock()
+}
+
+// pyDefaultScanDir 默认扫描目录——mau 可写根下 tools（空 = 无 mau 根）。
+func pyDefaultScanDir(roots []fs.Root) string {
+	for _, root := range roots {
+		if strings.EqualFold(root.ID, "mau") && root.Path != "" {
+			return filepath.Join(root.Path, "tools")
+		}
+	}
+	return ""
+}
+
+// defaultDir 当前默认扫描目录（热更新安全读）。
+func (s *PyService) defaultDir() string {
+	s.dirMu.RLock()
+	defer s.dirMu.RUnlock()
+	return s.defaultScanDir
 }
 
 // Run 执行一个 py 脚本（短命进程）——起-跑-退。
@@ -191,10 +213,11 @@ func (s *PyService) List(argsJSON string) string {
 		}
 		startDir = resolved
 	} else {
-		if s.defaultScanDir == "" {
+		scanDir := s.defaultDir()
+		if scanDir == "" {
 			return "ERR|PY_NOT_CONFIGURED|默认脚本面缺失（无 mau 根）——请显式给 dir"
 		}
-		startDir = s.defaultScanDir
+		startDir = scanDir
 	}
 	found := make([]string, 0, 16)
 	seen := map[string]bool{}
@@ -369,7 +392,7 @@ func (s *PyService) buildServerLocked(name string) (*stdioHost, string) {
 // resolveRunScript 解析短命脚本路径——必须在可写受控根内且存在。
 func (s *PyService) resolveRunScript(raw string) (string, string) {
 	base, _ := os.Getwd()
-	full, _, code, msg, ok := fs.ResolveOwnedRoot(raw, s.roots, base)
+	full, _, code, msg, ok := fs.ResolveOwnedRoot(raw, s.roots.Snapshot(), base)
 	if !ok {
 		if code == fs.ErrOutOfScope {
 			return "", "ERR|PY_OUT_OF_ROOT|脚本超出受控根范围：" + full
@@ -389,7 +412,7 @@ func (s *PyService) resolveServiceScript(name string) (string, string) {
 		return "", "ERR|PY_SERVICE_NOT_CONFIGURED|服务未配置：" + name + "——请在配置面填写 py.service." + name + ".script"
 	}
 	base, _ := os.Getwd()
-	full, _, code, msg, ok := fs.ResolveOwnedRoot(scriptRaw, s.roots, base)
+	full, _, code, msg, ok := fs.ResolveOwnedRoot(scriptRaw, s.roots.Snapshot(), base)
 	if !ok {
 		if code == fs.ErrOutOfScope {
 			return "", "ERR|PY_SCRIPT_OUTSIDE_ROOT|服务脚本超出受控根：" + full + "——只允许可写受控根内的脚本"
@@ -405,7 +428,7 @@ func (s *PyService) resolveServiceScript(name string) (string, string) {
 // resolveDirectory 解析扫描目录——必须在可写受控根内且存在。
 func (s *PyService) resolveDirectory(raw string) (string, string) {
 	base, _ := os.Getwd()
-	full, _, code, msg, ok := fs.ResolveOwnedRoot(raw, s.roots, base)
+	full, _, code, msg, ok := fs.ResolveOwnedRoot(raw, s.roots.Snapshot(), base)
 	if !ok {
 		if code == fs.ErrOutOfScope {
 			return "", "ERR|PY_OUT_OF_ROOT|目录超出受控根范围：" + full

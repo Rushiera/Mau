@@ -26,13 +26,15 @@ type catFSRegistry struct {
 	workspace *config.WorkspaceConfig
 	// per 猫级服务（catID 小写 → 服务；值恒非 nil）
 	per map[string]*fs.Service
+	// enabled 每猫 enabledRoots 记录（Rebuild 时记下——受控根热更新时 RebuildAll 按同一白名单重算）
+	enabled map[string][]string
 	// logf 观测出口（nil = 静默）
 	logf func(level int, message, category string)
 }
 
 // newCatFSRegistry 构造猫级服务表。
 func newCatFSRegistry(workspace *config.WorkspaceConfig, logf func(level int, message, category string)) *catFSRegistry {
-	return &catFSRegistry{workspace: workspace, per: map[string]*fs.Service{}, logf: logf}
+	return &catFSRegistry{workspace: workspace, per: map[string]*fs.Service{}, enabled: map[string][]string{}, logf: logf}
 }
 
 // ServiceFor 按工具载荷取猫级服务——载荷顶层 catId 命中即用；缺 catId / 未注册返回 nil（调用方回退全局）。
@@ -82,11 +84,52 @@ func (r *catFSRegistry) Rebuild(catID string, cfg *config.CatCfg) {
 	} else {
 		r.per[strings.ToLower(catID)] = svc
 	}
+	r.enabled[strings.ToLower(catID)] = append([]string(nil), enabled...)
 	r.mu.Unlock()
 	if r.logf != nil {
 		r.logf(1, "cat.roots | cat="+catID+" | 来源="+source+" | 声明="+itoa(len(enabled))+
 			" | 实际="+itoa(len(roots))+" | ["+strings.Join(ids, ",")+"]", "CHAT")
 	}
+}
+
+// RebuildAll 按已记 enabledRoots 重算全部已注册猫级服务（受控根热更新用——立即生效）。
+//
+// 每猫的 enabledRoots 来自最近一次 Rebuild 的入参（cat.cfg 白名单快照）；未注册的猫不动。
+// 返回重建的猫数（调用方记审计行）。
+func (r *catFSRegistry) RebuildAll() int {
+	if r == nil || r.workspace == nil {
+		return 0
+	}
+	r.mu.RLock()
+	keys := make([]string, 0, len(r.per))
+	for key := range r.per {
+		keys = append(keys, key)
+	}
+	enabledCopy := make(map[string][]string, len(keys))
+	for _, key := range keys {
+		enabledCopy[key] = append([]string(nil), r.enabled[key]...)
+	}
+	r.mu.RUnlock()
+	for _, key := range keys {
+		roots := config.FilterRoots(r.workspace.FSRoots(), enabledCopy[key])
+		svc := buildFileServiceFromRoots(roots)
+		r.mu.Lock()
+		if svc == nil {
+			delete(r.per, key)
+		} else {
+			r.per[key] = svc
+		}
+		r.mu.Unlock()
+		if r.logf != nil {
+			source := "空白名单"
+			if len(enabledCopy[key]) > 0 {
+				source = "子集"
+			}
+			r.logf(1, "cat.roots | cat="+key+" | 来源="+source+" | 声明="+itoa(len(enabledCopy[key]))+
+				" | 实际="+itoa(len(roots))+" | ["+strings.Join(config.RootIDs(roots), ",")+"]（根表热更新）", "CHAT")
+		}
+	}
+	return len(keys)
 }
 
 // Drop 移除猫级服务（cat.delete 用；未注册无副作用）。
@@ -96,6 +139,7 @@ func (r *catFSRegistry) Drop(catID string) {
 	}
 	r.mu.Lock()
 	delete(r.per, strings.ToLower(catID))
+	delete(r.enabled, strings.ToLower(catID))
 	r.mu.Unlock()
 }
 

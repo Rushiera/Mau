@@ -14,7 +14,6 @@ import (
 	"cathome5/host/session"
 	"cathome5/host/toolpool"
 	maudb "cathome5/mau/db"
-	"cathome5/mau/fs"
 )
 
 // sessionWiring 是会话装配结果——宿主主流程需要的全部句柄。
@@ -49,7 +48,7 @@ type sessionWiring struct {
 // 失败面全部降级出声：cat.cfg 缺失按默认值、前文缺失按空、LLM 端点缺失由请求期诚实报错。
 // llmStore / delays 为共享实例（nil = 自建——单猫测试 / 直达场景）；多猫共用同一实例
 // （管理面写入即时可见 / 延迟队列单文件单写面，Pump 按 catKey 分发）。
-func wireCatSession(dataRoot string, workspace *config.WorkspaceConfig, toolsResult *toolpool.BuildResult, schema *config.Schema, store *config.Store, llmStore *config.LlmAPIStore, modeStore *config.LlmModeStore, delays *session.DelayQueue, catKey string) *sessionWiring {
+func wireCatSession(dataRoot string, workspace *config.WorkspaceConfig, toolsResult *toolpool.BuildResult, schema *config.Schema, store *config.Store, llmStore *config.LlmAPIStore, modeStore *config.LlmModeStore, delays *session.DelayQueue, rootsLive *rootsLive, catKey string) *sessionWiring {
 	wiring := &sessionWiring{CatID: catKey, DisplayName: catKey}
 	catID := wiring.CatID
 	catDir := filepath.Join(dataRoot, "sessions", catID)
@@ -121,7 +120,12 @@ func wireCatSession(dataRoot string, workspace *config.WorkspaceConfig, toolsRes
 	sess.SetDelayQueue(delays)
 	wiring.Delays = delays
 	// 加载包数据面（c-2）——池解析三道门（config）+ 受控根路径展开 + 文本读取（与前文注入同源）
-	packFS := &fs.Service{Roots: fsRoots(workspace)}
+	// 热更新：packFS 走 live 根表槽（受控根保存后立即生效）
+	packFS := buildFileServiceFromRoots(fsRoots(workspace))
+	if packetFS := packFS; packetFS != nil {
+		packetFS.EnableLive()
+		rootsLive.Add(packetFS.SetRoots)
+	}
 	sess.SetPackProvider(
 		func(catKey, key string) string { return config.BuildPackPayload(dataRoot, catKey, key) },
 		func(path string) (string, error) { return packFS.Resolve(path, false) },
@@ -229,7 +233,7 @@ func wireCatSession(dataRoot string, workspace *config.WorkspaceConfig, toolsRes
 			if sess.Pending != nil {
 				sess.Pending.PostSystem(session.SysKindSystemAuto, text, "")
 			}
-		}))
+		}, rootsLive))
 	} else {
 		sess.SetAuthorizer(func(name string) bool {
 			if toolsResult.Registry.IsPrivilegedName(name) && !sess.IsDefaultSession() {
@@ -334,7 +338,7 @@ func resolveCacheIsolationKey(store *config.Store, schema *config.Schema, catID,
 func buildInfoJSON(sess *session.Session, workspace *config.WorkspaceConfig, catID, displayName string, dbSvc *maudb.Service) string {
 	var roots []string
 	if workspace != nil {
-		for _, root := range workspace.Roots {
+		for _, root := range workspace.RootsSnapshot() {
 			roots = append(roots, `{"id":`+session.JSONString(root.ID)+
 				`,"writable":`+strconv.FormatBool(root.Writable)+
 				`,"path":`+session.JSONString(root.Path)+`}`)
@@ -411,7 +415,7 @@ func hasDBRoot(workspace *config.WorkspaceConfig) bool {
 	if workspace == nil {
 		return false
 	}
-	for _, root := range workspace.Roots {
+	for _, root := range workspace.RootsSnapshot() {
 		if strings.EqualFold(root.ID, "db") {
 			return true
 		}

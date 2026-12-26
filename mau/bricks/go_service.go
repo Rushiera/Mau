@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -43,12 +44,14 @@ const (
 
 // GoService 是 go 工具链执行服务——同步 exec + 超时杀树 + 输出限幅。
 type GoService struct {
-	// roots 可写受控根（dir / output 归属校验面；只收 writable=true）
-	roots []fs.Root
+	// roots 可写受控根槽（dir / output 归属校验面；只收 writable=true；热更新）
+	roots *fs.RootsSlot
 	// cfg 配置读取（go.* 段；nil = 全部按未配置口径）
 	cfg func(key string) string
 	// logf 日志出口（nil = 不出声）
 	logf func(level int, message string)
+	// mu 保护 defaultWorkDir 热重算
+	mu sync.RWMutex
 	// defaultWorkDir 默认工作目录（首个含 go.mod 的可写根；空 = 无命中，调 dir 必填）
 	defaultWorkDir string
 }
@@ -58,25 +61,46 @@ type GoService struct {
 // roots 取受控根全表（只保留 writable 根）；defaultWorkDir 按「根序第一个含 go.mod 的目录」判定——
 // 不深扫子目录（本支 Go 仓库根 = 受控根 mau，其下即 go.mod）。
 func NewGoService(roots []fs.Root, cfg func(key string) string, logf func(level int, message string)) *GoService {
-	writable := make([]fs.Root, 0, len(roots))
-	defaultDir := ""
-	for _, root := range roots {
-		if !root.Writable || root.Path == "" {
-			continue
-		}
-		writable = append(writable, root)
-		if defaultDir == "" {
-			if stat, err := os.Stat(filepath.Join(root.Path, "go.mod")); err == nil && !stat.IsDir() {
-				defaultDir = root.Path
-			}
-		}
-	}
+	writable := fs.WritableOnly(roots)
 	return &GoService{
-		roots:          writable,
+		roots:          fs.NewRootsSlot(writable),
 		cfg:            cfg,
 		logf:           logf,
-		defaultWorkDir: defaultDir,
+		defaultWorkDir: goDefaultWorkDir(writable),
 	}
+}
+
+// SetRoots 热替换受控根表（只保留可写根；默认工作目录一并重算——受控根保存后立即生效）。
+func (s *GoService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
+	}
+	writable := fs.WritableOnly(roots)
+	s.roots.Replace(writable)
+	dir := goDefaultWorkDir(writable)
+	s.mu.Lock()
+	s.defaultWorkDir = dir
+	s.mu.Unlock()
+}
+
+// goDefaultWorkDir 默认工作目录——根序第一个含 go.mod 的可写根（不深扫）。
+func goDefaultWorkDir(roots []fs.Root) string {
+	for _, root := range roots {
+		if root.Path == "" {
+			continue
+		}
+		if stat, err := os.Stat(filepath.Join(root.Path, "go.mod")); err == nil && !stat.IsDir() {
+			return root.Path
+		}
+	}
+	return ""
+}
+
+// defaultDir 当前默认工作目录（热更新安全读）。
+func (s *GoService) defaultDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.defaultWorkDir
 }
 
 // Build 执行 go build——编译裁决唯一权威。
@@ -316,7 +340,7 @@ func (s *GoService) resolveWorkDir(raw string) (string, string) {
 	dirArg := strings.TrimSpace(raw)
 	if dirArg != "" && dirArg != ParseFail {
 		base, _ := os.Getwd()
-		full, _, code, msg, ok := fs.ResolveOwnedRoot(dirArg, s.roots, base)
+		full, _, code, msg, ok := fs.ResolveOwnedRoot(dirArg, s.roots.Snapshot(), base)
 		if !ok {
 			if code == fs.ErrOutOfScope {
 				return "", "ERR|GO_OUT_OF_ROOT|目录超出受控根范围：" + full
@@ -328,8 +352,8 @@ func (s *GoService) resolveWorkDir(raw string) (string, string) {
 		}
 		return full, ""
 	}
-	if s.defaultWorkDir != "" {
-		return s.defaultWorkDir, ""
+	if dir := s.defaultDir(); dir != "" {
+		return dir, ""
 	}
 	return "", "ERR|GO_NO_WORKDIR|未指定 dir 且无含 go.mod 的可写根——请显式传 dir（受控根寻址，如 mau:）"
 }
@@ -340,7 +364,7 @@ func (s *GoService) resolveOutput(raw string) (string, string) {
 		return raw, ""
 	}
 	base, _ := os.Getwd()
-	full, _, code, msg, ok := fs.ResolveOwnedRoot(raw, s.roots, base)
+	full, _, code, msg, ok := fs.ResolveOwnedRoot(raw, s.roots.Snapshot(), base)
 	if !ok {
 		if code == fs.ErrOutOfScope {
 			return "", "ERR|GO_OUT_OF_ROOT|产物路径超出受控根范围：" + full

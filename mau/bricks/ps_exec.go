@@ -683,7 +683,7 @@ func buildRootDrivePrefix(argsJSON string, svc *fs.Service) string {
 		return ""
 	}
 	var sb strings.Builder
-	for _, root := range svc.Roots {
+	for _, root := range svc.RootList() {
 		safe := strings.ReplaceAll(root.Path, "'", "''")
 		sb.WriteString("try { New-PSDrive -Name " + root.ID + " -PSProvider FileSystem -Root '" + safe + "' -ErrorAction Stop | Out-Null } catch { Write-Error ('根寻址注册失败: " + root.ID + " — ' + $_.Exception.Message) }; ")
 	}

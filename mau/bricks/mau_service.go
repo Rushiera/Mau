@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,8 +34,10 @@ const mauSetupWatchdogMs = 900000
 
 // MauService 是 Mau 工具链的进程宿主——仓库根 / 积木索引 / cs 桥三件依赖。
 type MauService struct {
-	// roots 受控根表（verify / gen / proj 的受控根前缀解析面）
-	roots []fs.Root
+	// roots 受控根表槽（verify / gen / proj 的受控根前缀解析面；热更新）
+	roots *fs.RootsSlot
+	// mu 保护 root / index 热重算（受控根 mau 路径变更时）
+	mu sync.RWMutex
 	// root 仓库根（受控根 id=mau 的绝对路径；空 = 未定位——verify / setup 报 NO_REPO）
 	root string
 	// index 积木索引（Bricks/index.json；nil = 未加载——校验按空表处理，所有积木引用报 E400）
@@ -50,7 +53,7 @@ type MauService struct {
 // 仓库根取受控根 id=mau；积木索引取 <根>/Bricks/index.json（加载失败出声并降级为空表）。
 // bridge 为 cs 桥执行面（gen / proj 用；nil = 该两件报 MAU_NO_BRIDGE）。
 func NewMauService(roots []fs.Root, bridge *CsService, logf func(level int, message string)) *MauService {
-	svc := &MauService{roots: roots, bridge: bridge, logf: logf}
+	svc := &MauService{roots: fs.NewRootsSlot(roots), bridge: bridge, logf: logf}
 	for _, root := range roots {
 		if strings.EqualFold(root.ID, "mau") && root.Path != "" {
 			svc.root = root.Path
@@ -71,6 +74,61 @@ func NewMauService(roots []fs.Root, bridge *CsService, logf func(level int, mess
 	return svc
 }
 
+// SetRoots 热替换受控根表（受控根保存 / 受控根外地址登记后立即生效）——
+// 仓库根（id=mau）路径变更时同步重算 root 并重载积木索引。
+func (s *MauService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
+	}
+	s.roots.Replace(roots)
+	rootPath := ""
+	for _, root := range roots {
+		if strings.EqualFold(root.ID, "mau") && root.Path != "" {
+			rootPath = root.Path
+			break
+		}
+	}
+	s.mu.Lock()
+	changed := s.root != rootPath
+	s.root = rootPath
+	if changed {
+		s.index = nil
+	}
+	s.mu.Unlock()
+	if !changed || rootPath == "" {
+		return
+	}
+	indexPath := filepath.Join(rootPath, "Bricks", "index.json")
+	table, err := front.LoadBrickIndex(indexPath)
+	if err != nil {
+		s.log(2, "Mau 工具链 | 积木索引不可读："+indexPath+"（"+err.Error()+"）——语义校验降级（积木引用将报 E400）")
+		return
+	}
+	s.mu.Lock()
+	s.index = table
+	s.mu.Unlock()
+}
+
+// repoRoot 当前仓库根（热更新安全读；nil 安全）。
+func (s *MauService) repoRoot() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.root
+}
+
+// brickIndex 当前积木索引（热更新安全读；nil 安全）。
+func (s *MauService) brickIndex() *front.BrickTable {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.index
+}
+
 // Verify 执行 mau.verify——Go 原生 front 全链检查（零产出）。
 //
 // 成功：A214 头（flow）+ `<file> | 验证通过 · N 报告` + 每条 `报告: …`；
@@ -83,7 +141,7 @@ func (s *MauService) Verify(argsJSON string) (string, bool) {
 	if file == "" || file == ParseFail {
 		return "ERR|BAD_ARGS|缺少参数 file", false
 	}
-	if s == nil || s.root == "" {
+	if s == nil || s.repoRoot() == "" {
 		return "ERR|NO_REPO|未找到仓库根（Mau.sln 向上探测）", false
 	}
 	abs, pathErr := s.resolveRepoPath(file)
@@ -102,7 +160,7 @@ func (s *MauService) Verify(argsJSON string) (string, bool) {
 	tokens, lexDiags := front.Lex(source)
 	doc := front.Parse(tokens)
 	doc.Diags = append(lexDiags, doc.Diags...)
-	front.Validate(doc, s.index)
+	front.Validate(doc, s.brickIndex())
 	var reports []string
 	var diags []front.Diag
 	if len(doc.Diags) > 0 {
@@ -185,7 +243,7 @@ func (s *MauService) Root() string {
 	if s == nil {
 		return ""
 	}
-	return s.root
+	return s.repoRoot()
 }
 
 // VerifyRaw 直调桥的 verify_raw（差分门 oracle——不作工具暴露）。
@@ -271,28 +329,29 @@ func (s *MauService) Setup(argsJSON string) (string, bool) {
 	if target == ParseFail {
 		target = ""
 	}
-	if s == nil || s.root == "" {
+	if s == nil || s.repoRoot() == "" {
 		return "ERR|NO_REPO|未找到仓库根（受控根 id=mau 缺失）——Go 部署链需施工仓根", false
 	}
 	exe, exeErr := os.Executable()
 	if exeErr != nil || exe == "" {
 		return "ERR|NO_EXE|取不到宿主可执行文件路径（deploy 子命令需同 exe）", false
 	}
+	root := s.repoRoot()
 	report := Get(argsJSON, "report")
 	if report == "" || report == ParseFail {
-		report = filepath.Join(s.root, "CatTemp", "setup_report.json")
+		report = filepath.Join(root, "CatTemp", "setup_report.json")
 	}
 	if dir := filepath.Dir(report); dir != "" {
 		_ = os.MkdirAll(dir, 0o755)
 	}
 	logPath := report + ".log"
-	cmdArgs := []string{"deploy", "prepare", "--repo", s.root, "--report", report}
+	cmdArgs := []string{"deploy", "prepare", "--repo", root, "--report", report}
 	if target != "" {
 		cmdArgs = append(cmdArgs, "--target", target)
 	}
 
 	var body strings.Builder
-	body.WriteString("Go 部署链 deploy prepare 执行中（施工仓 " + s.root + "）")
+	body.WriteString("Go 部署链 deploy prepare 执行中（施工仓 " + root + "）")
 	body.WriteString("\r\n")
 	body.WriteString("报告: " + report)
 	body.WriteString("\r\n")
@@ -389,7 +448,7 @@ func (s *MauService) runGroupBuild(argsJSON string, doBuild bool, bridgeMethod, 
 // 返回 (退出码, 是否失败)；失败（启动失败 / 超时）时正文已写进 body，调用方直接回纯正文。
 func (s *MauService) runSetup(exe string, args []string, body *strings.Builder) (int, bool) {
 	cmd := exec.Command(exe, args...)
-	cmd.Dir = s.root
+	cmd.Dir = s.repoRoot()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		body.WriteString("FAIL|START|进程启动失败（Process.Start 返回空）")
@@ -553,22 +612,23 @@ func setupStepText(step json.RawMessage) string {
 // 越界 / 非法一律回 ERR|PATH_ESCAPE|（对齐 C# ResolveRepoPath 的失败面）。
 func (s *MauService) resolveRepoPath(relPath string) (string, string) {
 	escape := "ERR|PATH_ESCAPE|路径越界（仅允许仓库根内）: " + relPath
+	root := s.repoRoot()
 	var full string
 	if sep := strings.Index(relPath, ":"); sep > 0 {
 		base, _ := os.Getwd()
-		resolved, _, _, _, ok := fs.ResolveOwnedRoot(relPath, s.roots, base)
+		resolved, _, _, _, ok := fs.ResolveOwnedRoot(relPath, s.roots.Snapshot(), base)
 		if !ok {
 			return "", escape
 		}
 		full = resolved
 	} else {
-		abs, err := filepath.Abs(filepath.Join(s.root, relPath))
+		abs, err := filepath.Abs(filepath.Join(root, relPath))
 		if err != nil {
 			return "", escape
 		}
 		full = abs
 	}
-	if !mauInRoot(s.root, full) {
+	if !mauInRoot(root, full) {
 		return "", escape
 	}
 	return full, ""

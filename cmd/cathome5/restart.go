@@ -377,7 +377,7 @@ func (g *restartGate) resolveRepo() string {
 		return dir
 	}
 	if g.workspace != nil {
-		for _, root := range g.workspace.Roots {
+		for _, root := range g.workspace.RootsSnapshot() {
 			if !strings.EqualFold(root.ID, "workspace") {
 				continue
 			}

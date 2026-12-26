@@ -107,6 +107,16 @@ func (s *WebFetchService) SetLogger(logf func(level int, message string)) {
 	s.logf = logf
 }
 
+// SetDownloadsDir 热替换下载产物目录（受控根 workspace 路径变更后立即生效）。
+func (s *WebFetchService) SetDownloadsDir(dir string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.downloadsDir = dir
+	s.mu.Unlock()
+}
+
 // Start 启动恢复——载入任务表 → 未完成任务续传 → 起通知泵。
 func (s *WebFetchService) Start() {
 	s.load()

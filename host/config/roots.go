@@ -11,8 +11,9 @@ import (
 // 认路注释（Note）不进 fs.Root——它是给 LLM 的语义提示，由 info / 工具面消费；
 // 文件系统服务只关心 id / path / writable。
 func (w *WorkspaceConfig) FSRoots() []fs.Root {
-	roots := make([]fs.Root, 0, len(w.Roots))
-	for _, r := range w.Roots {
+	snapshot := w.RootsSnapshot()
+	roots := make([]fs.Root, 0, len(snapshot))
+	for _, r := range snapshot {
 		roots = append(roots, fs.Root{ID: r.ID, Path: r.Path, Writable: r.Writable})
 	}
 	return roots

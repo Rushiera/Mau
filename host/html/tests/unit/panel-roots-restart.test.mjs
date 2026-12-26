@@ -46,6 +46,30 @@ test('根池区——「应用给猫」入口已退役（默认受控根改由�
   expect(save.parentElement).toBe(restart.parentElement);
 });
 
+test('受控根外地址申请——POST /api/v1/workspace/request，成功后显示最小化提示并重载根表', async () => {
+  calls = [];
+  globalThis.fetch = async (url, opt) => {
+    calls.push({ url: url, body: opt && opt.body ? JSON.parse(opt.body) : null });
+    if (url === '/api/v1/workspace/request') {
+      return { json: async () => ({ ok: true, notice: '已登记并立即生效；受控根地址原则上最小化申请' }) };
+    }
+    return { json: async () => ({ ok: true, roots: [] }) };
+  };
+  expect(document.body.textContent).toContain('受控根地址原则上最小化申请');
+  document.getElementById('rootReqPath').value = 'D:\\Ext\\Data';
+  document.getElementById('rootReqNote').value = '外部资料';
+  document.getElementById('rootReqWritable').value = 'false';
+  document.getElementById('rootReqBtn').click();
+  await flush(6);
+  const req = calls.find(function (c) { return c.url === '/api/v1/workspace/request'; });
+  expect(req).toBeTruthy();
+  expect(req.body.path).toBe('D:\\Ext\\Data');
+  expect(req.body.note).toBe('外部资料');
+  expect(req.body.writable).toBe(false);
+  expect(calls.some(function (c) { return c.url === '/api/v1/workspace'; })).toBe(true);
+  expect(document.getElementById('rootReqMsg').textContent).toContain('最小化申请');
+});
+
 test('重启按钮——确认后 POST /api/v1/host-restart（mode=host），取消则不发', async () => {
   const realConfirm = window.confirm;
   try {

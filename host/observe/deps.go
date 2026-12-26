@@ -56,8 +56,10 @@ type RootPath struct {
 type DepEnv struct {
 	// ConfigGet 配置读面（空串 = 未配置；nil = 全部未配置）
 	ConfigGet func(key string) string
-	// Roots 受控根表
+	// Roots 受控根表（静态快照；RootsFn 非 nil 时不使用）
 	Roots []RootPath
+	// RootsFn 受控根表热读口（受控根保存后立即生效——非 nil 优先于 Roots）
+	RootsFn func() []RootPath
 	// RepoRoot 仓库根（mau 受控根；空 = 未定位）
 	RepoRoot string
 	// Log 观测出口（nil = 静默）
@@ -314,11 +316,15 @@ func (p *DepProbe) collect() ([]*DepResult, []depJob) {
 	var jobs []depJob
 
 	// [段1] 受控根表——逐根目录存在性（运行必需）
-	if len(env.Roots) == 0 {
+	roots := env.Roots
+	if env.RootsFn != nil {
+		roots = env.RootsFn()
+	}
+	if len(roots) == 0 {
 		direct = append(direct, makeDepResult(DepLevelRequired, "受控根表", DepStateUnusable, "受控根表为空", now))
 	} else {
-		paths := make([]string, 0, len(env.Roots))
-		for _, r := range env.Roots {
+		paths := make([]string, 0, len(roots))
+		for _, r := range roots {
 			paths = append(paths, r.Path)
 		}
 		jobs = append(jobs, depJob{level: DepLevelRequired, name: "受控根表", kind: "paths", paths: paths, probedAt: now})
@@ -331,10 +337,10 @@ func (p *DepProbe) collect() ([]*DepResult, []depJob) {
 	direct, jobs = addPathFileVersionProbe(direct, jobs, cfg, "browser.kernel_path", DepLevelRequired, "浏览器内核", now)
 
 	// [段3] Kokoro 服务——配置完整性（不探活：拉起常驻进程副作用不可接受）
-	direct, jobs = collectKokoro(direct, jobs, cfg, env.Roots, now)
+	direct, jobs = collectKokoro(direct, jobs, cfg, roots, now)
 
 	// [段3b] node 服务——配置完整性
-	direct, jobs = collectStdioService(direct, jobs, cfg, env.Roots, now, "ts", "ts", "Node 服务（ts）")
+	direct, jobs = collectStdioService(direct, jobs, cfg, roots, now, "ts", "ts", "Node 服务（ts）")
 
 	// [段4] 可选功能——配置完整性（未配置属正常态）
 	direct = append(direct, configPresence(cfg, "search.api_config_id", DepLevelOptional, "搜索 API", now))

@@ -44,13 +44,14 @@ func (s *Service) Recycle(path string) (RecycleOutcome, error) {
 	}
 	trimmed := strings.TrimRight(resolved, `/\`)
 	// [段1] 受控根本身不可回收——软删可恢复，但根被移走等于运行面整体失踪
-	for _, r := range s.Roots {
+	for _, r := range s.rootList() {
 		root := strings.TrimRight(normalizeRoot(r.Path), `/\`)
 		if root != "" && strings.EqualFold(trimmed, root) {
 			return RecycleOutcome{}, &ToolError{Name: "InvalidOperationException", Msg: "Refusing to recycle a controlled root: " + resolved}
 		}
 	}
-	if s.RecycleRoot == "" {
+	recycleRoot := s.recyclePath()
+	if recycleRoot == "" {
 		return RecycleOutcome{}, &ToolError{Name: "InvalidOperationException", Msg: "Recycle root is not configured."}
 	}
 	// [段2] 落点命名——UTC 时间戳 + GUID + 叶子名（同秒多次回收不冲突）
@@ -59,7 +60,7 @@ func (s *Service) Recycle(path string) (RecycleOutcome, error) {
 		leaf = "root"
 	}
 	outcome := RecycleOutcome{
-		Target: filepath.Join(s.RecycleRoot, recycleStamp(time.Now())+"-"+newGUIDHex()+"-"+leaf),
+		Target: filepath.Join(recycleRoot, recycleStamp(time.Now())+"-"+newGUIDHex()+"-"+leaf),
 	}
 	// [段3] 文件 / 目录双支持——统计先于迁移（迁移后原路径不可读）
 	info, statErr := os.Stat(resolved)

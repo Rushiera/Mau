@@ -32,8 +32,8 @@ const (
 
 // TsService 是 ts 服务的进程宿主——首次调用按需拉起，跨调用复用同一进程。
 type TsService struct {
-	// roots 受控根表（脚本路径归属校验面）
-	roots []fs.Root
+	// roots 受控根表槽（脚本路径归属校验面；热更新）
+	roots *fs.RootsSlot
 	// cfg 配置读取（node.* 段；nil = 全部按未配置口径）
 	cfg func(key string) string
 	// logf 日志出口（level 0=debug 1=info 2=warn 3=err；nil = 不出声）
@@ -65,7 +65,15 @@ type TsService struct {
 // roots 取受控根全表（脚本归属校验：非可写根按「超出受控根」拒绝）；
 // cfg 读配置有效值（file → env → default，由组合根适配）。
 func NewTsService(roots []fs.Root, cfg func(key string) string, logf func(level int, message string)) *TsService {
-	return &TsService{roots: roots, cfg: cfg, logf: logf}
+	return &TsService{roots: fs.NewRootsSlot(roots), cfg: cfg, logf: logf}
+}
+
+// SetRoots 热替换受控根表（受控根保存 / 受控根外地址登记后立即生效）。
+func (s *TsService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
+	}
+	s.roots.Replace(roots)
 }
 
 // Name 返回服务名（固定 "ts"）。
@@ -175,7 +183,7 @@ func (s *TsService) resolveLocked() string {
 		return "ERR|NODE_SERVICE_NOT_CONFIGURED|服务未配置：" + tsServiceName + "——请在配置面填写 node.service." + tsServiceName + ".script"
 	}
 	base, _ := os.Getwd()
-	full, root, code, msg, ok := fs.ResolveOwnedRoot(scriptRaw, s.roots, base)
+	full, root, code, msg, ok := fs.ResolveOwnedRoot(scriptRaw, s.roots.Snapshot(), base)
 	if !ok {
 		if code == fs.ErrOutOfScope {
 			return "ERR|NODE_SCRIPT_OUTSIDE_ROOT|服务脚本超出受控根：" + full + "——只允许可写受控根内的脚本"

@@ -913,8 +913,9 @@ func fsRoots(workspace *config.WorkspaceConfig) []fs.Root {
 	if workspace == nil {
 		return nil
 	}
-	out := make([]fs.Root, 0, len(workspace.Roots))
-	for _, root := range workspace.Roots {
+	snapshot := workspace.RootsSnapshot()
+	out := make([]fs.Root, 0, len(snapshot))
+	for _, root := range snapshot {
 		out = append(out, fs.Root{ID: root.ID, Path: root.Path, Writable: root.Writable})
 	}
 	return out

@@ -138,8 +138,10 @@ type Lib struct {
 
 // Service 是条目库服务——一库一目录、追加式 JSONL。
 type Service struct {
-	// root 库根目录绝对路径（一库一子目录）
+	// root 库根目录绝对路径（一库一子目录）——热更新经 rootMu（受控根 db 路径保存后立即生效）
 	root string
+	// rootMu 保护 root 热替换（读写经 rootPath / SetRoot）
+	rootMu sync.RWMutex
 	// gate 串行保护复合写操作（追加行与注册表更新）
 	gate sync.Mutex
 	// logf 观测日志出口（nil = 不出声）
@@ -166,7 +168,38 @@ func (s *Service) Root() string {
 	if s == nil {
 		return ""
 	}
+	return s.rootPath()
+}
+
+// rootPath 当前库根（热更新安全读）。
+func (s *Service) rootPath() string {
+	if s == nil {
+		return ""
+	}
+	s.rootMu.RLock()
+	defer s.rootMu.RUnlock()
 	return s.root
+}
+
+// SetRoot 热替换库根（受控根 db 路径保存 / 登记后立即生效——新库根不存在即创建）。
+func (s *Service) SetRoot(dbRoot string) error {
+	if s == nil {
+		return errors.New("库服务未绑定")
+	}
+	if strings.TrimSpace(dbRoot) == "" {
+		return errors.New("库根路径为空")
+	}
+	normalized, err := normalizeRoot(dbRoot)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(normalized, 0o755); err != nil {
+		return err
+	}
+	s.rootMu.Lock()
+	s.root = normalized
+	s.rootMu.Unlock()
+	return nil
 }
 
 // SetLogger 设置观测日志出口。
@@ -221,7 +254,7 @@ func (s *Service) Create(libID, catID string) Result {
 		return Fail("DB_LIB_EXISTS", "库已存在: "+lib)
 	}
 	stamp := nowStamp()
-	libDir := filepath.Join(s.root, lib)
+	libDir := filepath.Join(s.rootPath(), lib)
 	// 目录 + 元信息 + 头行——头行此后不改（格式判据）
 	meta := objectJSON(
 		field{"lib", lib},
@@ -526,7 +559,7 @@ func (s *Service) ListLibsDetail(catID string) Result {
 			}
 		}
 		bytes := int64(0)
-		if info, err := os.Stat(filepath.Join(s.root, lib.ID, entriesFile)); err == nil {
+		if info, err := os.Stat(filepath.Join(s.rootPath(), lib.ID, entriesFile)); err == nil {
 			bytes = info.Size()
 		}
 		items = append(items, objectJSON(
@@ -572,10 +605,10 @@ func (s *Service) DropLib(libID, confirm, catID string) Result {
 	if target == nil {
 		return Fail("DB_LIB_NOT_FOUND", "库未登记: "+lib)
 	}
-	trashRoot := filepath.Join(s.root, trashDir)
+	trashRoot := filepath.Join(s.rootPath(), trashDir)
 	stamp := strings.ReplaceAll(strings.ReplaceAll(nowStamp(), " ", "_"), ":", "")
 	trashPath := filepath.Join(trashRoot, lib+"-"+stamp)
-	libDir := filepath.Join(s.root, lib)
+	libDir := filepath.Join(s.rootPath(), lib)
 	if err := os.MkdirAll(trashRoot, 0o755); err != nil {
 		return Fail("DB_IO_FAIL", "移入回收区失败: "+err.Error())
 	}
@@ -638,7 +671,7 @@ func (s *Service) openLib(catID, libID string) ([]Entry, int, *Result) {
 
 // readEntries 读取条目文件并按 ID 聚合——同 ID 多行取 v 最大者；坏行具名出声后跳过（不中断全库）。
 func (s *Service) readEntries(lib string) ([]Entry, int, string) {
-	path := filepath.Join(s.root, lib, entriesFile)
+	path := filepath.Join(s.rootPath(), lib, entriesFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -729,7 +762,7 @@ func parseEntry(text string) (Entry, string) {
 
 // appendEntry 追加一行条目记录——UTF-8 无 BOM + LF，一次写整行。
 func (s *Service) appendEntry(lib string, entry Entry) string {
-	path := filepath.Join(s.root, lib, entriesFile)
+	path := filepath.Join(s.rootPath(), lib, entriesFile)
 	line := objectJSON(
 		field{"id", entry.ID},
 		field{"title", entry.Title},
@@ -754,7 +787,7 @@ func (s *Service) appendEntry(lib string, entry Entry) string {
 
 // readIndex 读库注册表——文件缺失视为空库表（首次建库形态）；解析失败或格式不符整表拒绝。
 func (s *Service) readIndex() ([]Lib, string) {
-	path := filepath.Join(s.root, indexFile)
+	path := filepath.Join(s.rootPath(), indexFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -792,7 +825,7 @@ func (s *Service) writeIndex(libs []Lib) string {
 		items = append(items, objectJSON(field{"id", lib.ID}, field{"createdAt", lib.CreatedAt}))
 	}
 	json := objectJSON(field{"fmt", formatSupport}, field{"libs", rawJSON("[" + strings.Join(items, ",") + "]")})
-	if err := atomicWrite(filepath.Join(s.root, indexFile), json); err != nil {
+	if err := atomicWrite(filepath.Join(s.rootPath(), indexFile), json); err != nil {
 		return "库注册表写入失败: " + err.Error()
 	}
 	return ""

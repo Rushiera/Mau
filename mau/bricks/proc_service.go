@@ -50,8 +50,8 @@ const (
 
 // ProcService 是进程槽执行面——同步执行 / 脱手起进程 / 停进程 / 台账清单。
 type ProcService struct {
-	// roots 可写受控根条目表（构造时过滤——可执行文件路径校验面）
-	roots []fs.Root
+	// roots 可写受控根槽（构造时过滤——可执行文件路径校验面；热更新）
+	roots *fs.RootsSlot
 	// runtimeDir 台账落点目录（runtime；空 = 回落系统临时目录并出声）
 	runtimeDir string
 	// logf 日志出口（level 0=debug 1=info 2=warn 3=err；nil = 不出声）
@@ -64,14 +64,15 @@ type ProcService struct {
 //
 // runtimeDir 为台账落点（数据根下 runtime）；logf 为日志出口（nil = 不出声）。
 func NewProcService(roots []fs.Root, runtimeDir string, logf func(level int, message string)) *ProcService {
-	writable := make([]fs.Root, 0, len(roots))
-	for _, root := range roots {
-		if !root.Writable || root.Path == "" {
-			continue
-		}
-		writable = append(writable, root)
+	return &ProcService{roots: fs.NewRootsSlot(fs.WritableOnly(roots)), runtimeDir: runtimeDir, logf: logf}
+}
+
+// SetRoots 热替换受控根表（只保留可写根——受控根保存 / 受控根外地址登记后立即生效）。
+func (s *ProcService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
 	}
-	return &ProcService{roots: writable, runtimeDir: runtimeDir, logf: logf}
+	s.roots.Replace(fs.WritableOnly(roots))
 }
 
 // report 出声（logf 为 nil 时静默——日志出口缺失不阻断业务）。
@@ -510,10 +511,14 @@ func procRemoveEntry(ledger []procEntry, pid int) []procEntry {
 //
 // 归一口径对齐 C# ResolveExe：展开失败 → PROC_BAD_PATH；越界（含只读根）→ PROC_OUT_OF_ROOT。
 func (s *ProcService) resolveExe(path, base string) (string, string) {
-	if s == nil || len(s.roots) == 0 {
+	if s == nil {
 		return "", "ERR|PROC_NO_SERVICE|可写受控根为空——进程槽不可用"
 	}
-	full, _, code, msg, ok := fs.ResolveOwnedRoot(path, s.roots, base)
+	roots := s.roots.Snapshot()
+	if len(roots) == 0 {
+		return "", "ERR|PROC_NO_SERVICE|可写受控根为空——进程槽不可用"
+	}
+	full, _, code, msg, ok := fs.ResolveOwnedRoot(path, roots, base)
 	if !ok {
 		if code == fs.ErrOutOfScope {
 			return "", "ERR|PROC_OUT_OF_ROOT|可执行文件超出受控根范围：" + full
@@ -545,7 +550,7 @@ func (s *ProcService) resolveCwd(cwd, base string) (string, string) {
 	if info, err := os.Stat(cwd); err == nil && info.IsDir() {
 		return cwd, ""
 	}
-	full, _, code, msg, ok := fs.ResolveOwnedRoot(cwd, s.roots, base)
+	full, _, code, msg, ok := fs.ResolveOwnedRoot(cwd, s.roots.Snapshot(), base)
 	if ok {
 		if info, err := os.Stat(full); err == nil && info.IsDir() {
 			return full, ""

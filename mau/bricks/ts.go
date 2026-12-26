@@ -161,7 +161,7 @@ func expandTsPath(svc *fs.Service, raw string) (string, string) {
 		return raw, ""
 	}
 	base, _ := os.Getwd()
-	full, _, code, _, ok := fs.ResolveOwnedRoot(raw, svc.Roots, base)
+	full, _, code, _, ok := fs.ResolveOwnedRoot(raw, svc.RootList(), base)
 	if !ok {
 		return "", "ERR|TS_BAD_PATH|路径解析失败（" + raw + "）: " + code
 	}

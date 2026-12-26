@@ -35,8 +35,8 @@ type GitFacts struct {
 // ② 子命令与参数逐项进参数数组（免 shell 拼接 / 免转义）；
 // ③ 输出按上限截断，截断事实随事实表可见（不静默丢内容）。
 type GitService struct {
-	// roots 受控根条目表（全量——读操作允许只读根，写操作按 Writable 判）
-	roots []fs.Root
+	// roots 受控根条目表槽（全量——读操作允许只读根，写操作按 Writable 判；热更新）
+	roots *fs.RootsSlot
 	// base 相对路径基准（对齐 C# Environment.CurrentDirectory；空 = 根表首根）
 	base string
 }
@@ -52,7 +52,15 @@ const gitMaxTimeoutMs = 120000
 
 // NewGitService 建立服务——roots 取全量受控根条目，base 为相对路径基准（空 = 首根）。
 func NewGitService(roots []fs.Root, base string) *GitService {
-	return &GitService{roots: append([]fs.Root{}, roots...), base: base}
+	return &GitService{roots: fs.NewRootsSlot(roots), base: base}
+}
+
+// SetRoots 热替换受控根表（受控根保存 / 受控根外地址登记后立即生效）。
+func (s *GitService) SetRoots(roots []fs.Root) {
+	if s == nil {
+		return
+	}
+	s.roots.Replace(roots)
 }
 
 // ResolveRepo 解析仓库工作目录——根寻址展开 + 归属校验 + 目录存在 + 写面只读根拒绝。
@@ -65,7 +73,7 @@ func (s *GitService) ResolveRepo(path string, forWrite bool) (string, string) {
 	if s == nil {
 		return "", "ERR|GIT_NO_SERVICE|宿主未注入 IGitService"
 	}
-	full, root, _, msg, ok := fs.ResolveOwnedRoot(path, s.roots, s.base)
+	full, root, _, msg, ok := fs.ResolveOwnedRoot(path, s.roots.Snapshot(), s.base)
 	if !ok {
 		return "", "ERR|GIT_BAD_PATH|路径非法: " + msg
 	}

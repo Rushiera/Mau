@@ -156,6 +156,8 @@ type toolRuntime struct {
 	DB *runtime.DataBox
 	// Groups 已注册组（目录名升序）
 	Groups []toolset.Group
+	// Git git 巡视执行面（GitCat 六件——受控根热更新面之一）
+	Git *bricks.GitService
 	// Skipped 跳过组与原因（已出声）
 	Skipped []string
 	// FileService 文件工具服务（nil = 受控根不可用——工具积木仍注册，执行报根错误）
@@ -221,7 +223,7 @@ func buildToolRuntime(workspace *config.WorkspaceConfig, bricksIndex, corpusDir,
 	// 条目库服务——库根取受控根 db（A267 同口径：根缺失即不绑定；服务自身负责建目录）
 	dbRoot := ""
 	if workspace != nil {
-		for _, root := range workspace.Roots {
+		for _, root := range workspace.RootsSnapshot() {
 			if strings.EqualFold(root.ID, "db") {
 				dbRoot = root.Path
 				break
@@ -242,20 +244,21 @@ func buildToolRuntime(workspace *config.WorkspaceConfig, bricksIndex, corpusDir,
 		report(2, "db 服务 | 未绑定：受控根 db 缺失")
 	}
 	// git 执行面：受控根取文件服务同一份表；相对路径基准取进程工作目录（对齐 C# Environment.CurrentDirectory）
-	var gitRoots []fs.Root
+	var fileRoots []fs.Root
 	if svc != nil {
-		gitRoots = svc.Roots
+		fileRoots = svc.RootList()
 	}
 	gitBase, _ := os.Getwd()
-	gitSvc := bricks.NewGitService(gitRoots, gitBase)
+	gitSvc := bricks.NewGitService(fileRoots, gitBase)
+	result.Git = gitSvc
 	// 下载服务——全局单一下载器：任务表落 data 根（跨重启续传），产物落 workspace 的 tools/Downloads
 	webFetch := bricks.NewWebFetchService()
 	webFetch.SetLogger(func(level int, message string) {
 		report(level, message)
 	})
 	downloadsDir := ""
-	if svc != nil && svc.Base != "" {
-		downloadsDir = filepath.Join(svc.Base, "tools", "Downloads")
+	if svc != nil && svc.BasePath() != "" {
+		downloadsDir = filepath.Join(svc.BasePath(), "tools", "Downloads")
 	}
 	webFetch.Configure(filepath.Join(dataRoot, "downloads.json"), downloadsDir, nil)
 	webFetch.Start()
@@ -272,64 +275,44 @@ func buildToolRuntime(workspace *config.WorkspaceConfig, bricksIndex, corpusDir,
 	result.Browser = browserSvc
 	// ts 服务宿主——TsCat 五件（ts.check / ts.list / ts.read / ts.findRef / ts.patch）经 node stdio 服务执行；
 	// 解释器 / 脚本 / 参数 / 超时全读配置（node.node_path · node.service.ts.*），首次调用按需拉起。
-	var tsRoots []fs.Root
-	if svc != nil {
-		tsRoots = svc.Roots
-	}
-	tsSvc := bricks.NewTsService(tsRoots, cfgGet, func(level int, message string) {
+	tsSvc := bricks.NewTsService(fileRoots, cfgGet, func(level int, message string) {
 		report(level, message)
 	})
 	result.Ts = tsSvc
 	// 进程槽服务——ProcCat 四件（proc.run / proc.start / proc.stop / proc.list）：
 	// 可执行文件限可写受控根内；台账落 Data/runtime/procs.json（脱手进程不随宿主退出清理）
-	var procRoots []fs.Root
-	if svc != nil {
-		procRoots = svc.Roots
-	}
-	procSvc := bricks.NewProcService(procRoots, filepath.Join(dataRoot, "runtime"), func(level int, message string) {
+	procSvc := bricks.NewProcService(fileRoots, filepath.Join(dataRoot, "runtime"), func(level int, message string) {
 		report(level, message)
 	})
 	result.Proc = procSvc
 	// py 执行服务——PyCat 三件（py.run / py.list / py.service）：短命脚本起-跑-退 + 常驻服务池
 	// （stdio 严格协议）；解释器读 py.python_path（服务级 py.service.<name>.python 可覆盖），
 	// 脚本 / 扫描目录只认可写受控根。池归服务持有（宿主退出统一 Shutdown）。
-	var pyRoots []fs.Root
-	if svc != nil {
-		pyRoots = svc.Roots
-	}
 	var cfgValues func() [][2]string
 	if configSvc != nil {
 		cfgValues = configSvc.Values
 	}
-	pySvc := bricks.NewPyService(pyRoots, cfgGet, cfgValues, func(level int, message string) {
+	pySvc := bricks.NewPyService(fileRoots, cfgGet, cfgValues, func(level int, message string) {
 		report(level, message)
 	})
 	result.Py = pySvc
 	// go 工具链执行面——GoCat 四件（go.build / go.test / go.vet / go.fmt）：
 	// go.exe 读配置 go.path（不回落 PATH——本机 go 只在 workspace:tools/go/bin）；
 	// 工作目录空 = 首个含 go.mod 的可写根（本支 = 受控根 mau = Go 仓库根）；超时杀树与输出限幅归服务层。
-	goSvc := bricks.NewGoService(pyRoots, cfgGet, func(level int, message string) {
+	goSvc := bricks.NewGoService(fileRoots, cfgGet, func(level int, message string) {
 		report(level, message)
 	})
 	result.Go = goSvc
 	// cs 桥执行面——CsCat 十三件（csharp.bridge）：首次调用探 127.0.0.1:8130/health，
 	// 不通则按候选路径拉起 MauCsBridge.exe（--root 逐根拼），成功缓存复用；退出关停自管进程
-	var csRoots []fs.Root
-	if svc != nil {
-		csRoots = svc.Roots
-	}
-	csSvc := bricks.NewCsService(csRoots, func(level int, message string) {
+	csSvc := bricks.NewCsService(fileRoots, func(level int, message string) {
 		report(level, message)
 	})
 	result.Cs = csSvc
 	// Mau 工具链执行面——MauCat 四件（mau.verify / mau.gen / mau.proj / mau.setup）：
 	// verify 走 Go 原生 front（Lex→Parse→Validate→Analyze）；gen/proj 经 cs 桥（MauToolchainBridge
 	// 进程内直调 MauGroupBuilder）；setup 起仓库根 SetUp.exe（900000 ms 看门狗）；仓库根取受控根 id=mau
-	var mauRoots []fs.Root
-	if svc != nil {
-		mauRoots = svc.Roots
-	}
-	mauSvc := bricks.NewMauService(mauRoots, csSvc, func(level int, message string) {
+	mauSvc := bricks.NewMauService(fileRoots, csSvc, func(level int, message string) {
 		report(level, message)
 	})
 	result.Mau = mauSvc
@@ -360,7 +343,7 @@ func buildToolRuntime(workspace *config.WorkspaceConfig, bricksIndex, corpusDir,
 	// （与重启闸门 resolveMauOut5 / exe 目录回落同口径；文案不再写死「受控根 mauout5」）。
 	hostTarget := func() string {
 		if workspace != nil {
-			for _, root := range workspace.Roots {
+			for _, root := range workspace.RootsSnapshot() {
 				if strings.EqualFold(root.ID, "mauout5") {
 					return root.Path
 				}
@@ -539,7 +522,7 @@ func (t *toolRuntime) ReloadFlow(name, mode string) string {
 
 // buildFileService 从受控根表构造文件工具服务——Base = workspace 根，RecycleRoot 固定 tools/CatTemp/fs_recycle。
 func buildFileService(workspace *config.WorkspaceConfig) (*fs.Service, string) {
-	if workspace == nil || len(workspace.Roots) == 0 {
+	if workspace == nil || len(workspace.RootsSnapshot()) == 0 {
 		return nil, "受控根表为空"
 	}
 	svc := buildFileServiceFromRoots(workspace.FSRoots())
@@ -551,6 +534,7 @@ func buildFileService(workspace *config.WorkspaceConfig) (*fs.Service, string) {
 
 // buildFileServiceFromRoots 按根条目构造文件工具服务——全局表与猫级子集共用同一实现
 // （Base 取 workspace 根，缺失取首根；RecycleRoot 固定 Base 下 tools/CatTemp/fs_recycle）。
+// 产出即启用热更新槽（EnableLive）——受控根保存 / 受控根外地址登记后 SetRoots 立即生效。
 func buildFileServiceFromRoots(roots []fs.Root) *fs.Service {
 	if len(roots) == 0 {
 		return nil
@@ -565,6 +549,7 @@ func buildFileServiceFromRoots(roots []fs.Root) *fs.Service {
 		svc.Base = roots[0].Path
 	}
 	svc.RecycleRoot = filepath.Join(svc.Base, "tools", "CatTemp", "fs_recycle")
+	svc.EnableLive()
 	return svc
 }
 

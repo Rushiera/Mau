@@ -54,7 +54,7 @@ test('配置区七大项——顺序 + data-cfg 键（运行模式在 LLM API �
     titles.push(sec.querySelector('.cfg-sec-title').textContent.trim());
     keys.push(sec.getAttribute('data-cfg'));
   }
-  expect(titles).toEqual(['🔁 重启生效', '运行模式', 'LLM API 池', '新猫默认模板', '加载包池', '外观池', '⚡ 立即生效']);
+  expect(titles).toEqual(['受控根', '运行模式', 'LLM API 池', '新猫默认模板', '加载包池', '外观池', '⚡ 立即生效']);
   expect(keys).toEqual(['restart', 'modes', 'apis', 'tpl', 'packs', 'appearance', 'config']);
 });
 
